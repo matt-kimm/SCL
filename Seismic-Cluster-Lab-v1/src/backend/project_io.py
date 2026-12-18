@@ -148,13 +148,26 @@ def _read_wavelet(path: str | None):
     return np.asarray(times), np.asarray(amps)
 
 
-def _read_surface(path: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+def _read_surface(
+    path: str,
+    x: np.ndarray,
+    y: np.ndarray,
+    dt_ms: float,
+    start_ms: float,
+    n_samples: int,
+    z_max: float,
+) -> np.ndarray:
     scipy = _require("scipy.interpolate", "scipy")
     raw = np.loadtxt(path, ndmin=2)
     if raw.shape[1] < 3:
         raise ValueError(f"Поверхность должна содержать X Y Z: {Path(path).name}")
-    scale = 1000.0 if np.nanmax(raw[:, 2]) < 10 else 1.0
-    values = scipy.griddata((raw[:, 0], raw[:, 1]), raw[:, 2] * scale, (x, y), method="linear")
+    if z_max < 10:
+        z_values = raw[:, 2] * 1000.0
+    elif z_max < 500 and n_samples > 500:
+        z_values = start_ms + raw[:, 2] * dt_ms
+    else:
+        z_values = raw[:, 2]
+    values = scipy.griddata((raw[:, 0], raw[:, 1]), z_values, (x, y), method="linear")
     if np.all(~np.isfinite(values)):
         raise ValueError(f"Не удалось интерполировать поверхность: {Path(path).name}")
     return np.where(np.isfinite(values), values, np.nanmean(values))
@@ -178,8 +191,11 @@ def load_project(files, top_depth: float, bottom_depth: float) -> ProjectData:
         dt_ms = source.bin[segyio.BinField.Interval] / 1000.0
         start_ms = source.header[0].get(segyio.TraceField.DelayRecordingTime, 0)
     md, owt = _read_owt(files.owt_csv)
-    top = _read_surface(files.top_surface, x, y)
-    bottom = _read_surface(files.bottom_surface, x, y)
+    top_raw = np.loadtxt(files.top_surface, ndmin=2)
+    bottom_raw = np.loadtxt(files.bottom_surface, ndmin=2)
+    z_max = float(max(np.nanmax(top_raw[:, 2]), np.nanmax(bottom_raw[:, 2])))
+    top = _read_surface(files.top_surface, x, y, dt_ms, start_ms, cube.shape[1], z_max)
+    bottom = _read_surface(files.bottom_surface, x, y, dt_ms, start_ms, cube.shape[1], z_max)
     reversed_mask = bottom < top
     top[reversed_mask], bottom[reversed_mask] = bottom[reversed_mask].copy(), top[reversed_mask].copy()
     wells = [(Path(path).stem, *_read_las(path, top_depth, bottom_depth)) for path in files.las_files]

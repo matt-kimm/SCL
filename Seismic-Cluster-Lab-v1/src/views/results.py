@@ -13,6 +13,12 @@ def ResultsScreen():
     def open_analysis():
         page.navigate("/analysis")
 
+    async def on_map_mode_change(event):
+        await state.update_map_slice(mode=event.control.value)
+
+    async def on_map_slice_change(event):
+        await state.update_map_slice(value=event.control.value)
+
     ready = bool(state._analysis_result)
     controls = [
         ft.Text("Результаты обработки", theme_style=theme.Text.DISPLAY),
@@ -31,17 +37,51 @@ def ResultsScreen():
     ]
     if ready:
         controls.extend([
-            ft.Text("2D карта максимального отклика по времени", theme_style=theme.Text.TITLE),
-            ft.Image(src=state.map_preview, width=760, height=460, fit=ft.BoxFit.CONTAIN,
-                     semantics_label="2D карта кластеризационного отклика"),
-            ft.Text("3D предпросмотр куба отклика", theme_style=theme.Text.TITLE),
-            ft.Image(src=state.cube_preview, width=760, height=500, fit=ft.BoxFit.CONTAIN,
-                     semantics_label="3D предпросмотр отклика куба"),
+            ft.Text("Распределения отклика и корреляций", theme_style=theme.Text.TITLE),
+            ft.Image(src=state.distribution_preview, width=980, height=390, fit=ft.BoxFit.CONTAIN,
+                     semantics_label="Гистограммы отклика и корреляций"),
+            ft.Text("Волновые формы сейсмических фаций", theme_style=theme.Text.TITLE),
+            ft.Image(src=state.facies_preview, width=760, height=620, fit=ft.BoxFit.CONTAIN,
+                     semantics_label="Средние волновые формы классов"),
+            ft.Text("Интерактивный срез отклика", theme_style=theme.Text.TITLE),
+            ft.Row(wrap=True, spacing=theme.Space.M, controls=[
+                ft.Dropdown(
+                    label="Режим среза",
+                    value=state.map_slice_mode,
+                    options=[
+                        ft.DropdownOption(key="horizon", text="Вдоль кровли"),
+                        ft.DropdownOption(key="time", text="По времени"),
+                    ],
+                    on_select=on_map_mode_change,
+                    width=220,
+                ),
+                ft.Slider(
+                    min=state.map_slice_min,
+                    max=state.map_slice_max,
+                    value=state.map_slice_value,
+                    divisions=max(1, int(round((state.map_slice_max - state.map_slice_min) / 0.5))),
+                    on_change=on_map_slice_change,
+                    expand=True,
+                ),
+                ft.Text(f"{state.map_slice_value:.1f} мс"),
+            ]),
+            ft.Image(src=state.map_preview, width=980, height=700, fit=ft.BoxFit.CONTAIN,
+                     semantics_label="Карта отклика с изохронами кровли и подошвы"),
+            ft.Text("3D куб непрерывного отклика", theme_style=theme.Text.TITLE),
+            ft.Image(src=state.cube_preview, width=980, height=700, fit=ft.BoxFit.CONTAIN,
+                     semantics_label="3D куб корреляционного отклика"),
+            ft.Text("3D куб классов", theme_style=theme.Text.TITLE),
+            ft.Image(src=state.class_preview, width=980, height=700, fit=ft.BoxFit.CONTAIN,
+                     semantics_label="3D куб кластерных классов"),
             ft.Container(padding=theme.Space.L, border=ft.Border.all(1, ft.Colors.OUTLINE),
                 border_radius=theme.Radius.M, bgcolor=ft.Colors.SURFACE,
                 content=ft.Column(spacing=theme.Space.S,
                     controls=[ft.Text("Экспорт SEG-Y", theme_style=theme.Text.TITLE),
+                        ft.Text("Полный куб отклика"),
                         ft.Text(state.response_segy, selectable=True),
+                        ft.Text("Отклик, обрезанный по кровле/подошве (+10 мс)"),
+                        ft.Text(state.trimmed_response_segy, selectable=True),
+                        ft.Text("Классы, обрезанные по кровле/подошве (+10 мс)"),
                         ft.Text(state.class_segy, selectable=True)])),
         ])
     else:

@@ -42,9 +42,17 @@ class AppState:
         self.etalon_preview = b""
         self.analysis_summary = ""
         self.response_segy = ""
+        self.trimmed_response_segy = ""
         self.class_segy = ""
         self.map_preview = b""
         self.cube_preview = b""
+        self.distribution_preview = b""
+        self.facies_preview = b""
+        self.class_preview = b""
+        self.map_slice_mode = "horizon"
+        self.map_slice_value = 0.0
+        self.map_slice_min = -8.0
+        self.map_slice_max = 8.0
 
         self.analysis_type = "clustering"
         self.cluster_method = "kmeans"
@@ -101,7 +109,11 @@ class AppState:
         self.synthetic_summary = self.etalon_interval = self.analysis_summary = ""
         self.etalon_preview = b""
         self.response_segy = self.class_segy = ""
+        self.trimmed_response_segy = ""
         self.map_preview = self.cube_preview = b""
+        self.distribution_preview = self.facies_preview = self.class_preview = b""
+        self.map_slice_mode, self.map_slice_value = "horizon", 0.0
+        self.map_slice_min, self.map_slice_max = -8.0, 8.0
         self.pipeline_error = ""
         self.pipeline_message = "Папка проекта просканирована. Запустите загрузку данных."
 
@@ -118,7 +130,11 @@ class AppState:
         self.synthetic_summary = self.etalon_interval = self.analysis_summary = ""
         self.etalon_preview = b""
         self.response_segy = self.class_segy = ""
+        self.trimmed_response_segy = ""
         self.map_preview = self.cube_preview = b""
+        self.distribution_preview = self.facies_preview = self.class_preview = b""
+        self.map_slice_mode, self.map_slice_value = "horizon", 0.0
+        self.map_slice_min, self.map_slice_max = -8.0, 8.0
 
     def update_settings(self, **changes) -> None:
         for key, value in changes.items():
@@ -241,6 +257,32 @@ class AppState:
                 "use_cv": self.use_cv, "run_analytics": self.run_analytics,
                 "segy_path": self.project_files.segy}
 
+    async def update_map_slice(self, mode: str | None = None, value: float | None = None):
+        if self._analysis_result is None or self._project_data is None:
+            return
+        if mode is not None:
+            if mode not in {"horizon", "time"}:
+                raise ValueError(f"Неизвестный режим среза: {mode}")
+            self.map_slice_mode = mode
+        result, data = self._analysis_result, self._project_data
+        if self.map_slice_mode == "horizon":
+            self.map_slice_min = -8.0
+            self.map_slice_max = max(8.0, float((data.bottom_ms - data.top_ms).max()))
+            default_value = 0.0
+        else:
+            self.map_slice_min = result["start_ms"]
+            self.map_slice_max = result["start_ms"] + (result["response_cube"].shape[1] - 1) * result["dt_ms"]
+            default_value = (self.map_slice_min + self.map_slice_max) / 2.0
+        if self.map_slice_max <= self.map_slice_min:
+            self.map_slice_max = self.map_slice_min + 0.5
+        current = default_value if value is None else float(value)
+        self.map_slice_value = min(max(current, self.map_slice_min), self.map_slice_max)
+        from backend.visualization import create_map_preview
+
+        self.map_preview = await asyncio.to_thread(
+            create_map_preview, result, data, self.map_slice_mode, self.map_slice_value
+        )
+
     async def run_cube_analysis(self, web: bool = False):
         if not self._backend_ready(web):
             return
@@ -257,9 +299,19 @@ class AppState:
 
             result = await asyncio.to_thread(analyze_cube, self._project_data, self._etalon_data,
                                              self._analysis_settings(), str(Path(self.project_dir) / "results"))
+            previews = await asyncio.to_thread(create_previews, result, self._project_data)
             self._analysis_result = result
-            self.map_preview, self.cube_preview = await asyncio.to_thread(create_previews, result, self._project_data)
-            self.response_segy, self.class_segy = result["response_path"], result["class_path"]
+            self.map_preview = previews["map"]
+            self.cube_preview = previews["cube"]
+            self.distribution_preview = previews["distribution"]
+            self.facies_preview = previews["facies"]
+            self.class_preview = previews["classes"]
+            self.map_slice_mode, self.map_slice_value = "horizon", 0.0
+            self.map_slice_min = -8.0
+            self.map_slice_max = max(8.0, float((self._project_data.bottom_ms - self._project_data.top_ms).max()))
+            self.response_segy = result["response_path"]
+            self.trimmed_response_segy = result["trimmed_response_path"]
+            self.class_segy = result["class_path"]
             self.analysis_summary = (f"Метод: {result['method']} · окон: {result['window_count']:,} · "
                                      + " · ".join(f"{key}: {value:.4g}" if isinstance(value, float) else f"{key}: {value}"
                                                   for key, value in result["metrics"].items()))

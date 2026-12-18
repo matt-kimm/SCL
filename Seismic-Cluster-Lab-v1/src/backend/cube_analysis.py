@@ -24,21 +24,23 @@ def _model(method: str, n_clusters: int, seed=42):
 
 def _classifier(method: str):
     linear = __import__("sklearn.linear_model", fromlist=["LogisticRegression"]).LogisticRegression
-    ens = __import__("sklearn.ensemble", fromlist=["RandomForestClassifier", "GradientBoostingClassifier"])
+    ens = __import__("sklearn.ensemble", fromlist=["RandomForestClassifier"])
     svm = __import__("sklearn.svm", fromlist=["SVC"]).SVC
     if method == "logistic":
         return linear(max_iter=1000, class_weight="balanced")
     if method == "rf":
-        return ens.RandomForestClassifier(n_estimators=120, max_depth=12, class_weight="balanced", n_jobs=-1, random_state=42)
+        return ens.RandomForestClassifier(n_estimators=100, max_depth=12, class_weight="balanced", n_jobs=-1, random_state=42)
     if method == "gb":
-        return ens.GradientBoostingClassifier(n_estimators=100, max_depth=3, random_state=42)
+        hist = __import__("sklearn.ensemble", fromlist=["HistGradientBoostingClassifier"]).HistGradientBoostingClassifier
+        return hist(max_iter=100, learning_rate=0.1, max_depth=6, random_state=42)
     if method == "svm":
         return svm(probability=True, class_weight="balanced", cache_size=1000, random_state=42)
     if method == "ensemble":
         from sklearn.ensemble import VotingClassifier
         return VotingClassifier(estimators=[("lr", linear(max_iter=1000, class_weight="balanced")),
             ("rf", ens.RandomForestClassifier(n_estimators=100, max_depth=10, class_weight="balanced", n_jobs=-1, random_state=42)),
-            ("gb", ens.GradientBoostingClassifier(n_estimators=80, random_state=42))], voting="soft", n_jobs=-1)
+            ("gb", __import__("sklearn.ensemble", fromlist=["HistGradientBoostingClassifier"]).HistGradientBoostingClassifier(
+                max_iter=100, random_state=42))], voting="soft", n_jobs=-1)
     raise ValueError(f"Неизвестный алгоритм классификации: {method}")
 
 
@@ -84,7 +86,7 @@ def _ensemble_labels(features: np.ndarray, n_clusters: int) -> np.ndarray:
 
 
 def analyze_cube(data, etalons: dict, settings: dict, output_dir: str) -> dict:
-    """Classify/clustering all valid top-to-bottom windows and export two SEG-Y volumes."""
+    """Analyze valid top-to-bottom windows and export full and trimmed SEG-Y volumes."""
     from sklearn.preprocessing import StandardScaler
     from sklearn.decomposition import PCA
     from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
@@ -99,12 +101,13 @@ def analyze_cube(data, etalons: dict, settings: dict, output_dir: str) -> dict:
         old_t = data.start_ms + np.arange(cube.shape[1]) * data.dt_ms
         new_t = np.arange(old_t[0], old_t[-1] + dt / 2, dt)
         cube = scipy_interp.interp1d(old_t, cube, axis=1, bounds_error=False, fill_value=0)(new_t).astype(np.float32)
-        top_idx = np.clip(np.rint((data.top_ms - old_t[0]) / dt).astype(int), 0, cube.shape[1]-1)
-        bottom_idx = np.clip(np.rint((data.bottom_ms - old_t[0]) / dt).astype(int), 0, cube.shape[1]-1)
+        top_idx = np.clip(np.searchsorted(new_t, data.top_ms, side="left"), 0, cube.shape[1] - 1)
+        bottom_idx = np.clip(np.searchsorted(new_t, data.bottom_ms, side="right") - 1, 0, cube.shape[1] - 1)
         cube_start = old_t[0]
     else:
-        top_idx = np.clip(np.rint((data.top_ms - data.start_ms) / dt).astype(int), 0, cube.shape[1]-1)
-        bottom_idx = np.clip(np.rint((data.bottom_ms - data.start_ms) / dt).astype(int), 0, cube.shape[1]-1)
+        time_axis = data.start_ms + np.arange(cube.shape[1]) * dt
+        top_idx = np.clip(np.searchsorted(time_axis, data.top_ms, side="left"), 0, cube.shape[1] - 1)
+        bottom_idx = np.clip(np.searchsorted(time_axis, data.bottom_ms, side="right") - 1, 0, cube.shape[1] - 1)
         cube_start = data.start_ms
     trace_ids, starts = [], []
     for trace_i, (top, bottom) in enumerate(zip(top_idx, bottom_idx)):
@@ -118,9 +121,13 @@ def analyze_cube(data, etalons: dict, settings: dict, output_dir: str) -> dict:
         raise ValueError("Нет валидных окон внутри кровли и подошвы; проверьте время поверхностей и длину эталона")
     offsets = np.arange(win_len)[None, :]
     raw = cube[trace_ids[:, None], starts[:, None] + offsets]
-    sig = (raw - raw.mean(axis=1, keepdims=True)) / (raw.std(axis=1, keepdims=True) + 1e-12)
-    env_raw = np.abs(__import__("scipy.signal", fromlist=["hilbert"]).hilbert(raw, axis=1))
-    env = (env_raw - env_raw.mean(axis=1, keepdims=True)) / (env_raw.std(axis=1, keepdims=True) + 1e-12)
+    normalized_cube = (cube - cube.mean(axis=1, keepdims=True)) / (cube.std(axis=1, keepdims=True) + 1e-12)
+    envelope_cube = np.abs(__import__("scipy.signal", fromlist=["hilbert"]).hilbert(cube, axis=1))
+    normalized_envelope = (envelope_cube - envelope_cube.mean(axis=1, keepdims=True)) / (
+        envelope_cube.std(axis=1, keepdims=True) + 1e-12
+    )
+    sig = normalized_cube[trace_ids[:, None], starts[:, None] + offsets].astype(np.float32)
+    env = normalized_envelope[trace_ids[:, None], starts[:, None] + offsets].astype(np.float32)
     ref = etalons["waves"].astype(np.float32)
     ref_env = etalons["envelopes"].astype(np.float32)
     corr = (sig @ ref.T) / (np.linalg.norm(sig, axis=1)[:, None] * np.linalg.norm(ref, axis=1)[None, :] + 1e-12)
@@ -236,9 +243,8 @@ def analyze_cube(data, etalons: dict, settings: dict, output_dir: str) -> dict:
         target_cluster = valid_clusters[int(np.argmax(scores))]
         target = cluster_labels == target_cluster
         env_floor = np.percentile(env_corr_all[target], 10)
-        quality = target & (env_corr_all >= env_floor)
-        if quality.mean() >= 0.02:
-            target = quality
+        quality = target & (env_corr_all > env_floor)
+        target = quality if quality.mean() >= 0.02 else target
         response = corr_all
         labels = cluster_labels
         metrics = {"clusters": int(len(valid_clusters)), "target_cluster": int(target_cluster),
@@ -259,23 +265,68 @@ def analyze_cube(data, etalons: dict, settings: dict, output_dir: str) -> dict:
                     "calinski_harabasz": float(calinski_harabasz_score(metric_x, metric_y)),
                     "davies_bouldin": float(davies_bouldin_score(metric_x, metric_y)),
                 })
-    # Expand from window-start values to a full-time volume for the exported cube.
-    response_cube = np.zeros(cube.shape, dtype=np.float32)
-    class_cube = np.full(cube.shape, -1, dtype=np.int16)
+    # Each window is represented by its starting sample, matching the notebook's correlation volume.
+    corr_len = cube.shape[1] - win_len + 1
+    response_cube = np.zeros((cube.shape[0], corr_len), dtype=np.float32)
+    class_cube = np.full((cube.shape[0], corr_len), -1, dtype=np.int16)
     np.maximum.at(response_cube, (trace_ids, starts), response.astype(np.float32))
     class_cube[trace_ids, starts] = labels.astype(np.int16)
+
+    if settings["analysis_type"] == "clustering":
+        cluster_order = sorted(
+            (int(cluster) for cluster in np.unique(labels) if cluster >= 0),
+            key=lambda cluster: float(corr_all[labels == cluster].mean()),
+            reverse=True,
+        )
+        class_ids = {cluster: index for index, cluster in enumerate(cluster_order)}
+        display_labels = np.full(labels.shape, -1, dtype=np.int16)
+        for cluster, class_id in class_ids.items():
+            display_labels[labels == cluster] = class_id
+        display_class_cube = np.full(class_cube.shape, -1, dtype=np.int16)
+        display_class_cube[trace_ids, starts] = display_labels
+    else:
+        cluster_order = [int(label) for label in np.unique(labels)]
+        display_labels = labels.astype(np.int16)
+        display_class_cube = class_cube.copy()
+
+    facies = []
+    for label in np.unique(labels):
+        member = labels == label
+        facies.append({
+            "label": int(label),
+            "mean": sig[member].mean(axis=0),
+            "std": sig[member].std(axis=0),
+            "share_pct": float(member.mean() * 100),
+        })
+
     out = Path(output_dir)
     response_path = str(out / f"final_{method}_cube.sgy")
     class_path = str(out / f"class_cube_{method}_trimmed.sgy")
+    trimmed_response_path = str(out / f"{method}_cube_trimmed.sgy")
     from backend.segy_export import export_cube
 
     export_cube(response_cube, response_path, settings["segy_path"], data, cube_start, dt)
-    no_data_class = int(max(0, int(np.max(labels))) + 1)
-    class_export = class_cube.astype(np.float32)
-    class_export[class_export < 0] = no_data_class
-    export_cube(class_export, class_path, settings["segy_path"], data, cube_start, dt)
+    time_axis = cube_start + np.arange(corr_len) * dt
+    trim_start = max(float(time_axis[0]), float(np.nanmin(data.top_ms)) - 10.0)
+    trim_end = min(float(time_axis[-1]), float(np.nanmax(data.bottom_ms)) + 10.0)
+    trim_start_idx = int(np.searchsorted(time_axis, trim_start, side="left"))
+    trim_end_idx = int(np.searchsorted(time_axis, trim_end, side="right"))
+    if trim_end_idx <= trim_start_idx:
+        raise ValueError("Поверхности TOP/BOT не пересекаются со временем куба")
+    trimmed_start_ms = float(time_axis[trim_start_idx])
+    trimmed_response = response_cube[:, trim_start_idx:trim_end_idx]
+    trimmed_class = display_class_cube[:, trim_start_idx:trim_end_idx].astype(np.float32)
+    no_data_class = len(cluster_order)
+    trimmed_class[trimmed_class < 0] = no_data_class
+    export_cube(trimmed_response, trimmed_response_path, settings["segy_path"], data, trimmed_start_ms, dt)
+    export_cube(trimmed_class, class_path, settings["segy_path"], data, trimmed_start_ms, dt)
     return {"method": method, "metrics": metrics, "response_cube": response_cube,
-            "class_cube": class_cube, "response_path": response_path, "class_path": class_path,
+            "class_cube": class_cube, "display_class_cube": display_class_cube,
+            "cluster_order": cluster_order, "facies": facies,
+            "response_path": response_path, "trimmed_response_path": trimmed_response_path,
+            "class_path": class_path,
             "window_count": int(len(starts)), "trace_ids": trace_ids, "starts": starts,
             "dt_ms": dt, "start_ms": float(cube_start),
-            "corr": corr_all, "env_corr": env_corr_all, "labels": labels}
+            "trimmed_start_ms": trimmed_start_ms,
+            "corr": corr_all, "env_corr": env_corr_all, "labels": labels,
+            "display_labels": display_labels, "target_cluster": int(target_cluster) if settings["analysis_type"] == "clustering" else None}
