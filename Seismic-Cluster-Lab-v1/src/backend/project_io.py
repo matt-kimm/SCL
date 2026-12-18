@@ -1,6 +1,7 @@
 """Readers for the project formats used by the supplied notebook."""
 
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 import re
 
@@ -30,9 +31,21 @@ class ProjectData:
 
 def _require(module, package):
     try:
-        return __import__(module, fromlist=["*"])
+        return import_module(module)
+    except ModuleNotFoundError as exc:
+        if exc.name == package:
+            raise RuntimeError(
+                f"Не установлена desktop-зависимость {package}. Установите её в активном окружении."
+            ) from exc
+        raise RuntimeError(
+            f"Не удалось загрузить модуль {module}: {exc}. "
+            f"Проверьте установку desktop-зависимости {package} и её DLL-зависимостей."
+        ) from exc
     except ImportError as exc:
-        raise RuntimeError(f"Для расчёта требуется desktop-зависимость {package}.") from exc
+        raise RuntimeError(
+            f"Не удалось загрузить модуль {module}: {exc}. "
+            f"Проверьте установку desktop-зависимости {package} и её DLL-зависимостей."
+        ) from exc
 
 
 def _read_las(path: str, top: float, bottom: float) -> tuple[np.ndarray, np.ndarray]:
