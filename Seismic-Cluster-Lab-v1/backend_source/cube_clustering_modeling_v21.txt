@@ -1,0 +1,3659 @@
+#!/usr/bin/env python
+# coding: utf-8
+
+# # 📋 Инструкция к проекту:
+
+# Код написан через дистрибутив **Anaconda** в **Jupyter Notebook**. 
+# 
+# Все используемые **библиотеки:**
+# 
+# `matplotlib` `numpy` `pandas` `plotly` `scikit-learn` `scipy` `segyio` `tqdm`
+# 
+# ## Директория, со всеми нужными файлами для работы, должна содержать:
+# 
+# ```
+# project_folder/
+# ├── cube.sgy                  # Куб SEG-Y (обязательно)
+# ├── OWT.csv                   # Таблица времен пробега (обязательно)
+# ├── wave                      # Вейвлет импульс из Petrel (рекомендуемо)
+# ├── top_.irap                 # Кровля (обязательно)
+# ├── bot_.irap                 # Подошва (обязательно)
+# ├── сценарии/                 # Папка с LAS-файлами (обязательно)
+# │   ├── B1_v200_continuous.las
+# │   ├── B1_v211_continuous.las
+# │   └── ...
+# ├── ИНКЛ/                     # Папка с инклинометрией (опционально)
+# │   └── incl                  # Файл инклинометрии
+# └── output_traces/            # Папка для результатов (создаётся автоматически)
+# ```
+# 
+# ---
+# 
+# ## 🚀 Быстрый старт
+# 
+# 1. Создайте папку проекта
+# 2. Положите в неё `cube.sgy`, `OWT.csv`, `wave`, `top_.irap`, `bot_.irap`
+# 3. Создайте подпапку `сценарии` и положите туда все LAS-файлы
+# 4. (Опционально) создайте подпапку `ИНКЛ` с файлом инклинометрии
+# 5. Запустите ячейку инициализации (1. Загрузка файлов из директории)
+# 6. При запросе укажите путь к папке проекта
+# 7. Далее последовательно запускайте ячейки
+# 
+# ---
+# 
+# ## ⚠️ Проверка
+# 
+# После инициализации вы должны увидеть все зеленые галочки:
+# ```
+# ✅ LAS-файлы:     197 шт.
+# ✅ OWT.csv:        OWT.csv
+# ✅ Инклинометрия:  incl
+# ✅ Куб SEG-Y:      cube.sgy
+# ✅ Кровля Irap:    top_.irap
+# ✅ Подошва Irap:   bot_.irap
+# ```
+# ## *Запускайте каждую ячейку последовательно!*
+
+# ---
+# # 1. Загрузка файлов из директории:
+
+# **Что ищет и загружает:**
+# 
+# - **LAS-файлы** — все `.las` файлы из папки `сценарии` (или любой подпапки)
+# - **Куб SEG-Y** (`cube.sgy`) — координаты трасс, шаг дискретизации, временной диапазон
+# - **Поверхности Irap** (`top_.irap`, `bot_.irap`) — интерполяция кровли и подошвы на трассы куба
+# - **OWT.csv** — таблица времён пробега для глубинно-временной привязки
+# - **Инклинометрия** — файл из папки `ИНКЛ` для пересчёта MD в TVD (опционально)
+# 
+# **Режим запуска:** достаточно указать путь к папке проекта (или оставить `PROJECT_DIRECTORY` пустым для интерактивного ввода).
+# 
+# **Глобальные переменные после запуска:**
+# 
+# | Переменная | Описание |
+# |-----------|----------|
+# | `data_cube` | Массив амплитуд куба |
+# | `inlines`, `crosslines` | Номера трасс |
+# | `trac_x`, `trac_y` | Координаты трасс |
+# | `top_on_traces`, `bot_on_traces` | Поверхности кровли/подошвы (мс) |
+# | `md_owt`, `owt_ms` | Глубины и односторонние времена |
+# | `LAS_FILES_LIST` | Список путей к LAS-файлам |
+# | `TOP_DEPTH`, `BOT_DEPTH`, `DT_MS` | Параметры обработки |
+# 
+#  🔍 **Алгоритм рекурсивно обходит все подпапки и ищет файлы по ключевым словам в названии:**
+# 
+# | Файл | Маска поиска | Где ищет |
+# |------|-------------|----------|
+# | **LAS** | `*.las` | Папка `*сценарии*` или `*scenarios*`, иначе везде |
+# | **OWT** | `OWT.csv` или `*OWT*.csv` | Корень и подпапки |
+# | **Куб** | `cube.sgy`, потом `*.sgy`, потом `*.segy` | Корень и подпапки |
+# | **Кровля** | `top_.irap`, потом `*top*.irap`, потом `*top*.txt` | Корень и подпапки |
+# | **Подошва** | `bot_.irap`, потом `*bot*.irap`, потом `*bot*.txt` | Корень и подпапки |
+# | **Инклинометрия** | Папка: `*ИНКЛ*` или `*inkl*` или `*incl*`<br>Файл: `incl*` | Сначала ищет папку, потом файл в ней |
+
+# In[24]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+
+# ======================  ПОДГРУЗКА ВСЕХ БИБЛИОТЕК  ======================
+# Системные утилиты
+import glob
+import logging
+import os
+import re
+import sys
+import warnings
+from tqdm import tqdm
+from pathlib import Path
+from itertools import product
+from typing import List, Optional
+import copy
+
+# Вычисления и таблицы
+import numpy as np
+import pandas as pd
+
+# Обработка сигналов и математика
+from scipy.interpolate import griddata, interp1d
+from scipy.ndimage import median_filter
+from scipy.signal import convolve, hilbert, resample
+
+# Машинное обучение и метрики
+from scipy.cluster.hierarchy import dendrogram, leaves_list, linkage
+from scipy.spatial.distance import squareform
+from sklearn.cluster import KMeans, MiniBatchKMeans, DBSCAN, AgglomerativeClustering
+from sklearn.mixture import GaussianMixture
+from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
+from scipy.optimize import linear_sum_assignment
+from sklearn.metrics import silhouette_score
+from sklearn.decomposition import PCA
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.model_selection import GroupShuffleSplit
+from sklearn.base import clone
+from sklearn.neighbors import NearestCentroid
+
+try:
+    # sklearn (>= 0.21) деление на ноль и обработка центроидов исправлены
+    from sklearn.metrics import davies_bouldin_score as _orig_db_score
+except ImportError:
+    #(< 0.20)
+    from sklearn.metrics.cluster import davies_bouldin_score as _orig_db_score
+
+def davies_bouldin_score(X, labels):
+    """Кросс-версионная обёртка для sklearn 0.20.3 и >= 1.0 без RuntimeWarning и inf."""
+    if len(np.unique(labels)) < 2:
+        return np.nan
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="divide by zero encountered in true_divide",
+            category=RuntimeWarning
+        )
+        score = _orig_db_score(X, labels)
+    return np.nan if np.isinf(score) else score
+
+
+try:
+    from sklearn.metrics import calinski_harabasz_score
+except ImportError:
+    from sklearn.metrics import calinski_harabaz_score as calinski_harabasz_score
+    
+try:
+    # Для scikit-learn >= 1.0
+    from sklearn.ensemble import HistGradientBoostingClassifier
+except ImportError:
+    try:
+        # Для scikit-learn 0.21 – 0.24
+        from sklearn.experimental import enable_hist_gradient_boosting  # noqa: F401
+        from sklearn.ensemble import HistGradientBoostingClassifier
+    except ImportError:
+        # Для scikit-learn < 0.21 (подменяем параметр max_iter на n_estimators)
+        from sklearn.ensemble import GradientBoostingClassifier as _BaseGB
+
+        class HistGradientBoostingClassifier(_BaseGB):
+            def __init__(self, max_iter=100, learning_rate=0.1, max_depth=3, random_state=None):
+                self.max_iter = max_iter
+                super().__init__(
+                    n_estimators=max_iter,
+                    learning_rate=learning_rate,
+                    max_depth=max_depth,
+                    random_state=random_state
+                )
+                
+try:
+    from sklearn.neighbors import NearestCentroid
+except ImportError:
+    from sklearn.neighbors.nearest_centroid import NearestCentroid
+
+try:
+    from sklearn.model_selection import StratifiedGroupKFold
+except ImportError:
+    from sklearn.model_selection import GroupKFold as StratifiedGroupKFold
+
+
+# Сейсмика
+import segyio
+
+# Визуализация
+from matplotlib import cm
+import matplotlib.colors as mcolors
+import matplotlib.pyplot as plt
+from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColormap
+from matplotlib.patches import Patch
+import matplotlib.patches as mpatches
+from matplotlib.widgets import RadioButtons, Slider
+from matplotlib.colors import Colormap
+
+if not hasattr(Colormap, 'copy'):
+    Colormap.copy = lambda self: copy.copy(self)
+    
+from mpl_toolkits.mplot3d import Axes3D
+
+try:
+    from PyQt6.QtWidgets import QInputDialog, QApplication
+except ImportError:
+    from PyQt5.QtWidgets import QInputDialog, QApplication
+
+
+
+# ======================  НАСТРОЙКИ  ======================
+PROJECT_DIRECTORY = ""  # Оставьте пустым для интерактивного ввода
+
+# Автоматически найденные файлы (будут заполнены после запуска)
+LAS_FILES_LIST = None       # Список всех LAS-файлов
+LAS_DIR = None              # Папка с LAS-файлами
+OWT_PATH = None             # Путь к OWT.csv
+INCL_PATH = None            # Путь к инклинометрии
+SGY_PATH = None             # Путь к кубу SEG-Y
+TOP_IRAP_PATH = None        # Путь к кровле Irap
+BOT_IRAP_PATH = None        # Путь к подошве Irap
+WAVELET_PATH = None         # Путь к вейвлет импульсу
+
+TOP_DEPTH = 1469
+BOT_DEPTH = 1561
+
+# --- ОБЩИЕ НАСТРОЙКИ ---
+TRACE_INDEX = 0
+DT_MS = 4.0
+LENGTH_MS = 200.0
+T0_MS = 0.0
+#OUTPUT_DIR = "output_traces"
+
+# Глобальные переменные для данных (будут заполнены после запуска)
+data_cube = None
+inlines = None
+crosslines = None
+trac_x = None
+trac_y = None
+ns = None
+dt_ms_cube = None
+start_time_ms = None
+md_owt = None
+owt_ms = None
+top_on_traces = None
+bot_on_traces = None
+incl_data = None  
+wavelet_amplitude = None  
+wavelet_time = None       
+# =========================================================
+get_ipython().run_line_magic('matplotlib', 'inline')
+
+# ======================  ФУНКЦИЯ ПОИСКА ФАЙЛОВ  ======================
+def find_item(base_dir: Path, patterns: List[str], description: str = "", is_dir: bool = False, recursive: bool = True) -> Optional[str]:
+    """Универсальный поиск файла или папки по списку шаблонов (сначала в корне, затем в подпапках)."""
+    search_funcs = [base_dir.glob, base_dir.rglob] if recursive else [base_dir.glob]
+    
+    for search_fn in search_funcs:
+        for pattern in patterns:
+            matches = sorted(p for p in search_fn(pattern) if p.is_dir() == is_dir)
+            if matches:
+                if description:
+                    print(f"  ✅ Найден(а) {description}: {matches[0].relative_to(base_dir)}")
+                return str(matches[0])
+    return None
+
+
+def auto_detect_project_files(project_dir: str) -> dict:
+    print("\n" + "="*60 + "\n  АВТОМАТИЧЕСКИЙ ПОИСК ФАЙЛОВ ПРОЕКТА\n" + "="*60)
+    print(f"  Папка проекта: {project_dir}")
+    base = Path(project_dir)
+
+    # Поиск папки с LAS и самих файлов
+    las_dir = find_item(base, ["*сценарии*", "*scenarios*"], "папка с LAS", is_dir=True)
+    if not las_dir:
+        first_las = find_item(base, ["*.las"])
+        las_dir = str(Path(first_las).parent) if first_las else project_dir
+    las_files = sorted(str(p) for p in Path(las_dir).glob("*.las"))
+
+    # Поиск папки инклинометрии и файла
+    incl_dir = find_item(base, ["*ИНКЛ*", "*inkl*", "*incl*"], "папка инклинометрии", is_dir=True)
+    incl_file = find_item(Path(incl_dir), ["incl*"], "файл инклинометрии", recursive=False) if incl_dir else None
+    if not incl_file:
+        incl_file = find_item(base, ["*incl*"], "файл инклинометрии")
+
+    # Ключ: (шаблоны, описание)
+    search_rules = {
+        'owt_file':  (["OWT.csv", "*OWT*.csv"], "OWT.csv"),
+        'sgy_file':  (["cube.sgy", "*.sgy", "*.segy"], "куб SEG-Y"),
+        'top_irap':  (["top_.irap", "*top*.irap"], "кровля Irap"),
+        'bot_irap':  (["bot_.irap", "*bot*.irap"], "подошва Irap"),
+        'wave_file': (["wave", "*wave*", "*ricker*"], "вейвлет импульс"),
+    }
+
+    result = {'las_files': las_files, 'las_dir': las_dir, 'incl_file': incl_file}
+    for key, (patterns, desc) in search_rules.items():
+        result[key] = find_item(base, patterns, desc)
+
+    summary = [
+        ("LAS-файлы",     f"{len(las_files)} шт.", bool(las_files)),
+        ("OWT.csv",       result['owt_file'],  bool(result['owt_file'])),
+        ("Инклинометрия", result['incl_file'], bool(result['incl_file'])),
+        ("Куб SEG-Y",     result['sgy_file'],  bool(result['sgy_file'])),
+        ("Кровля Irap",   result['top_irap'],  bool(result['top_irap'])),
+        ("Подошва Irap",  result['bot_irap'],  bool(result['bot_irap'])),
+        ("Импульс (Wave)",result['wave_file'], bool(result['wave_file'])),
+    ]
+    print("\n  РЕЗУЛЬТАТЫ ПОИСКА:")
+    for label, val, found in summary:
+        icon = '✅' if found else ('⚠️' if label == "Инклинометрия" else '❌')
+        display_val = val if label == "LAS-файлы" else (os.path.basename(val) if val else 'НЕ НАЙДЕН')
+        print(f"  {icon} {label:<15} {display_val}")
+    print("="*60)
+
+    return result
+
+# ======================  ФУНКЦИЯ ДЛЯ ИНКЛИНОМЕТРИИ (PETREL)  ======================
+def read_inclinometry(filepath):
+    """
+    Читает файл инклинометрии в формате Petrel (с заголовками #)
+    Возвращает: MD, TVD, X, Y
+    """
+    print(f"\n  Чтение инклинометрии: {os.path.basename(filepath)}")
+    
+    md_vals = []
+    tvd_vals = []
+    x_vals = []
+    y_vals = []
+    
+    with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#') or '=' in line:
+                continue
+            
+            parts = line.split()
+            if len(parts) >= 11:  
+                try:
+                    md = float(parts[0])     
+                    x = float(parts[1])    
+                    y = float(parts[2])      
+                    # z = float(parts[3]) 
+                    tvd = float(parts[4])     
+                    
+                    if md >= 0 and tvd >= 0:
+                        md_vals.append(md)
+                        tvd_vals.append(tvd)
+                        x_vals.append(x)
+                        y_vals.append(y)
+                except (ValueError, IndexError):
+                    continue
+    
+    if not md_vals:
+        print("  ❌ Данные не найдены")
+        return None, None, None, None
+    
+    print(f"  ✅ Загружено {len(md_vals)} точек (MD: {md_vals[0]:.1f}–{md_vals[-1]:.1f} м)")
+    return np.array(md_vals), np.array(tvd_vals), np.array(x_vals), np.array(y_vals)
+
+
+# ======================  ЗАГРУЗКА КУБА SEG-Y  ======================
+def load_segy_cube(sgy_path, chunk_size=10000):
+    """Загружает куб SEG-Y блоками (чанками) с прогресс-баром и заполняет глобальные переменные."""
+    global data_cube, inlines, crosslines, trac_x, trac_y, ns, dt_ms_cube, start_time_ms
+    
+    print("\n" + "="*60 + "\n  ЗАГРУЗКА КУБА SEG-Y\n" + "="*60)
+    
+    with segyio.open(sgy_path, "r", ignore_geometry=True) as f:
+        n_traces = f.tracecount
+        ns = f.samples.size
+        dt_ms_cube = f.bin[segyio.BinField.Interval] / 1000.0
+        inlines = f.attributes(segyio.TraceField.INLINE_3D)[:]
+        crosslines = f.attributes(segyio.TraceField.CROSSLINE_3D)[:]
+        start_time_ms = f.header[0].get(segyio.TraceField.DelayRecordingTime, 0)
+        
+        try:
+            trac_x = f.attributes(segyio.TraceField.CDP_X)[:]
+            trac_y = f.attributes(segyio.TraceField.CDP_Y)[:]
+        except KeyError:
+            try:
+                trac_x = f.attributes(segyio.TraceField.SourceX)[:]
+                trac_y = f.attributes(segyio.TraceField.SourceY)[:]
+            except KeyError:
+                raise KeyError("Не найдены координаты трасс")
+        
+        data_cube = np.empty((n_traces, ns), dtype=np.float32)
+        for start in tqdm(range(0, n_traces, chunk_size), desc="Чтение куба"):
+            end = min(start + chunk_size, n_traces)
+            data_cube[start:end] = f.trace.raw[start:end]
+    
+    print(f"  ✅ Куб загружен: {n_traces} трасс, {ns} отсчётов, dt={dt_ms_cube:.2f} мс")
+    print(f"  Время: {start_time_ms:.1f} – {start_time_ms + (ns-1)*dt_ms_cube:.1f} мс")
+    print("="*60)
+    return data_cube
+
+
+
+# ======================  ЗАГРУЗКА ПОВЕРХНОСТЕЙ IRAP  ======================
+def load_irap_surfaces(top_path, bot_path):
+    """Загружает и интерполирует поверхности Irap на трассы куба."""
+    global top_on_traces, bot_on_traces
+    print("\n" + "="*60 + "\n  ЗАГРУЗКА ПОВЕРХНОСТЕЙ IRAP\n" + "="*60)
+    
+    top_raw, bot_raw = np.loadtxt(top_path), np.loadtxt(bot_path)
+    scale = 1000.0 if max(top_raw[:, 2].max(), bot_raw[:, 2].max()) < 10 else 1.0
+    if scale > 1.0:
+        print("  Время в секундах. Перевожу в мс.")
+
+    def interp_surface(raw):
+        surf = griddata((raw[:, 0], raw[:, 1]), raw[:, 2] * scale, (trac_x, trac_y), method='linear')
+        return np.where(np.isnan(surf), np.nanmean(surf), surf)
+
+    top_on_traces = interp_surface(top_raw)
+    bot_on_traces = interp_surface(bot_raw)
+    
+    mask_inv = (bot_on_traces - top_on_traces) < 0
+    if np.any(mask_inv):
+        top_on_traces[mask_inv], bot_on_traces[mask_inv] = bot_on_traces[mask_inv].copy(), top_on_traces[mask_inv].copy()
+        print(f"  Исправлено {np.sum(mask_inv)} инвертированных трасс")
+    
+    print(f"  Кровля:  {top_on_traces.min():.1f} – {top_on_traces.max():.1f} мс")
+    print(f"  Подошва: {bot_on_traces.min():.1f} – {bot_on_traces.max():.1f} мс")
+    print("="*60)
+    return top_on_traces, bot_on_traces
+
+
+
+# ======================  ЧТЕНИЕ LAS  ======================
+def read_las(filepath, top_depth=None, bot_depth=None):
+    with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
+        content = f.read()
+    lines = content.split('\n')
+    in_curve = False
+    curve_names = []
+    null_value = -999.25
+    for line in lines:
+        stripped = line.strip()
+        if 'NULL' in stripped and not in_curve:
+            match = re.search(r'NULL\s*\.?\s*(-?\d+\.?\d*)', stripped, re.IGNORECASE)
+            if match:
+                null_value = float(match.group(1))
+        if stripped.startswith('~Curve') or stripped.startswith('~C'):
+            in_curve = True
+            continue
+        if in_curve and stripped.startswith('~'):
+            in_curve = False
+            continue
+        if in_curve and stripped and not stripped.startswith('#'):
+            name = stripped.split()[0] if stripped.split() else ""
+            if name and not name.startswith('~'):
+                curve_names.append(name)
+    
+    depth_idx = next((i for i, n in enumerate(curve_names) if n in ['DEPT', 'MD', 'DEPTH']), None)
+    if depth_idx is None:
+        raise RuntimeError(f"Глубина не найдена. Кривые: {curve_names}")
+    
+    ai_idx = next((i for i, n in enumerate(curve_names) if n in ['AI_DEM', 'AI', 'IMP', 'P_IMP']), None)
+    if ai_idx is None:
+        ai_idx = next((i for i, n in enumerate(curve_names) if 'AI' in n.upper() or 'IMP' in n.upper()), None)
+    if ai_idx is None:
+        raise RuntimeError(f"Импеданс не найден. Кривые: {curve_names}")
+    
+    in_data = False
+    depth_list, ai_list = [], []
+    n_cols = len(curve_names)
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('~Ascii') or stripped.startswith('~A'):
+            in_data = True
+            continue
+        if in_data and stripped.startswith('~'):
+            in_data = False
+            continue
+        if not in_data or stripped.startswith('#') or not stripped:
+            continue
+        parts = stripped.split()
+        if len(parts) < n_cols:
+            continue
+        try:
+            d_val = float(parts[depth_idx])
+            a_val = float(parts[ai_idx])
+        except (ValueError, IndexError):
+            continue
+        if d_val == null_value or a_val == null_value:
+            continue
+        if not (np.isfinite(d_val) and np.isfinite(a_val) and a_val > 0):
+            continue
+        depth_list.append(d_val)
+        ai_list.append(a_val)
+    
+    depth = np.array(depth_list)
+    ai = np.array(ai_list)
+    sort_idx = np.argsort(depth)
+    depth = depth[sort_idx]
+    ai = ai[sort_idx]
+    
+    if top_depth is not None and bot_depth is not None:
+        mask = (depth >= top_depth) & (depth <= bot_depth)
+        depth = depth[mask]
+        ai = ai[mask]
+    
+    return depth, ai
+
+# ======================  ЧТЕНИЕ OWT.CSV  ======================
+def read_owt_csv(filepath, top_depth=None, bot_depth=None):
+    df = pd.read_csv(filepath, sep=None, engine='python', encoding='utf-8')
+    
+    md_col = next((c for c in df.columns if 'MD' in str(c).upper() and 'TVD' not in str(c).upper()), df.columns[0])
+    owt_col = next((c for c in df.columns if 'OWT' in str(c).upper() or 'TIME' in str(c).upper()), df.columns[1] if len(df.columns) > 1 else df.columns[0])
+    
+    md_vals = pd.to_numeric(df[md_col].astype(str).str.replace(',', '.'), errors='coerce')
+    owt_vals = pd.to_numeric(df[owt_col].astype(str).str.replace(',', '.'), errors='coerce')
+    
+    mask = md_vals.notna() & owt_vals.notna() & (owt_vals > 0)
+    md_vals = md_vals[mask].values
+    owt_vals = owt_vals[mask].values
+    
+    sort_idx = np.argsort(md_vals)
+    md_vals = md_vals[sort_idx]
+    owt_vals = owt_vals[sort_idx]
+    
+    if top_depth is not None and bot_depth is not None:
+        depth_mask = (md_vals >= top_depth) & (md_vals <= bot_depth)
+        if np.any(depth_mask):
+            md_vals = md_vals[depth_mask]
+            owt_vals = owt_vals[depth_mask]
+        else:
+            print(f"  ⚠️ Предупреждение: Интервал [{top_depth} - {bot_depth}] м отсутствует в OWT-файле. Использован весь диапазон OWT.")
+    
+    return md_vals, owt_vals
+
+
+# ======================  ЧТЕНИЕ ФАЙЛА WAVE ======================
+
+def read_wavelet_file(filepath):
+    """
+    Читает сейсмический импульс из файла с заголовком EOH/EOD.
+    Автоматически учитывает временной сдвиг из WAVELET-TFS, чтобы центрировать пик на 0 мс.
+    """
+    print(f"\n  Чтение вейвлет-импульса: {os.path.basename(filepath)}")
+    
+    time_shift = 0.0
+    time_indices = []
+    amplitudes = []
+    start_reading = False
+    
+    with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
+        for line in f:
+            line_str = line.strip()
+            if "WAVELET-TFS" in line_str:
+                try:
+                    time_shift = float(line_str.split()[1])
+                except (ValueError, IndexError):
+                    pass
+            
+            if "EOH" in line_str:
+                start_reading = True
+                continue
+            if "EOD" in line_str:
+                break
+                
+            if start_reading and line_str:
+                parts = line_str.split()
+                if len(parts) >= 2:
+                    try:
+                        time_indices.append(float(parts[0]))
+                        amplitudes.append(float(parts[1]))
+                    except (ValueError, IndexError):
+                        continue
+                        
+    if not amplitudes:
+        print("  ❌ Данные импульса не найдены")
+        return None, None
+        
+    raw_times = np.array(time_indices)
+    amps = np.array(amplitudes)
+    
+    # Корректируем время с учетом сдвига (например, 64.0 + (-64.0) = 0.0 мс для пика)
+    corrected_times = raw_times + time_shift
+    
+    print(f"  ✅ Импульс загружен: {len(amps)} отсчётов. Сдвиг TFS: {time_shift} мс")
+    return corrected_times, amps
+
+# ======================  ГЛАВНАЯ ФУНКЦИЯ ИНИЦИАЛИЗАЦИИ  ======================
+def init_project():
+    """Загружает все данные проекта и сохраняет в глобальные переменные."""
+    global LAS_FILES_LIST, LAS_DIR, OWT_PATH, INCL_PATH, SGY_PATH, TOP_IRAP_PATH, BOT_IRAP_PATH, WAVELET_PATH
+    global md_owt, owt_ms, incl_data, wavelet_amplitude, wavelet_time, PROJECT_DIRECTORY
+    
+    project_dir = PROJECT_DIRECTORY.strip() or input("\n📂 Введите путь к папке проекта: ").strip()
+    PROJECT_DIRECTORY = project_dir
+    
+    if not project_dir or not os.path.isdir(project_dir):
+        print(f"❌ Папка не найдена или путь не указан: {project_dir}")
+        return False
+    
+    detected = auto_detect_project_files(project_dir)
+    LAS_DIR = detected['las_dir']
+    LAS_FILES_LIST = detected['las_files']
+    OWT_PATH = detected['owt_file']
+    INCL_PATH = detected['incl_file']
+    SGY_PATH = detected['sgy_file']
+    TOP_IRAP_PATH = detected['top_irap']
+    BOT_IRAP_PATH = detected['bot_irap']
+    WAVELET_PATH = detected['wave_file']
+    
+    if not SGY_PATH or not OWT_PATH:
+        print("❌ Критические файлы (SEG-Y или OWT.csv) не найдены!")
+        return False
+    
+    load_segy_cube(SGY_PATH)
+    if TOP_IRAP_PATH and BOT_IRAP_PATH:
+        load_irap_surfaces(TOP_IRAP_PATH, BOT_IRAP_PATH)
+    
+    print("\nЗагрузка OWT...")
+    md_owt, owt_ms = read_owt_csv(OWT_PATH, top_depth=TOP_DEPTH, bot_depth=BOT_DEPTH)
+    print(f"  ✅ OWT загружен: {len(md_owt)} точек")
+    
+    incl_data = None
+    if INCL_PATH:
+        md_i, tvd_i, x_i, y_i = read_inclinometry(INCL_PATH)
+        if md_i is not None:
+            incl_data = {'md': md_i, 'tvd': tvd_i, 'x': x_i, 'y': y_i}
+            print(f"  ✅ Инклинометрия загружена: {len(md_i)} точек")
+
+    wavelet_time, wavelet_amplitude = read_wavelet_file(WAVELET_PATH) if WAVELET_PATH else (None, None)
+    
+    print("\n" + "="*60 + "\n  ✅ ПРОЕКТ ЗАГРУЖЕН!\n" + "="*60)
+    print(f"  LAS-файлов:     {len(LAS_FILES_LIST)} шт.")
+    print(f"  Куб SEG-Y:      {data_cube.shape[0]} трасс × {ns} отсчётов")
+    print(f"  OWT:            {len(md_owt)} точек")
+    print(f"  Поверхности:    {'✅' if top_on_traces is not None else '❌'}")
+    print(f"  Инклинометрия:  {'✅' if incl_data else '❌'}")
+    print(f"  Импульс (Wave): {'✅' if wavelet_amplitude is not None else '❌'}")
+    if incl_data:
+        print(f"    MD: {incl_data['md'][0]:.1f}–{incl_data['md'][-1]:.1f} м | TVD: {incl_data['tvd'][0]:.1f}–{incl_data['tvd'][-1]:.1f} м")
+    print("="*60)
+    return True
+
+
+# ======================  ЗАПУСК ИНИЦИАЛИЗАЦИИ  ======================
+if __name__ == "__main__":
+    success = init_project()
+    if success:
+        print("\n✅ Теперь все переменные доступны в других ячейках!")
+        if incl_data:
+            print("\n📊 Инклинометрия загружена в переменную 'incl_data'")
+            print("   Используйте: incl_data['md'], incl_data['tvd'], incl_data['x'], incl_data['y']")
+    else:
+        print("\n❌ Инициализация не удалась.")
+
+
+# ---
+# # 2. Создание синтетических трасс из выбранных LAS файлов:
+
+# ### Генерация синтетических сейсмических трасс (для кластеризации)
+# 
+# **Режимы визуализации:**
+# - `none` — только пакетный расчёт и сохранение без графиков
+# - `first` — планшет и график калибровки сдвига для первого файла
+# - `choose` — выбор конкретного LAS-файла по названию
+# - `all` — отрисовка планшетов для всех файлов (долго)
+# 
+# **Запрашиваемые параметры:**
+# - **Интервал глубин (TOP / BOT, м)** — границы обрезки каротажа AI (целевой интервал)
+# - **Вейвлет** — используется загруженный импульс из проекта с автоматическим центрированием временной шкалы (если не найден, запрашиваются длина, фаза и 4 частоты фильтра Ормсби $f_1\text{–}f_4$)
+# - **Временной сдвиг (`yes/no`)** — при включении вычисляет единый калибровочный сдвиг и полярность по первому файлу
+# - **Шаг дискретизации (мс)** — шаг выходной синтетики (по умолчанию `4.0` мс)
+# 
+# **Основные шаги алгоритма:**
+# 1. Считывает пользовательские настройки и (при отсутствии внешнего импульса) строит спектр трассы SEG-Y для выбора частот фильтра Ормсби.
+# 2. При включённом сдвиге выполняет однократную кросс-корреляцию первого файла с реальной трассой куба для определения единого временного сдвига и полярности.
+# 3. Вычисляет **единый масштабный коэффициент** (`RMS куба / RMS синтетики` в целевом окне) для согласования амплитуд всех скважин с уровнем сейсмического куба.
+# 4. Для каждого LAS-файла в цикле:
+#    - Переводит глубины в абсолютные отметки (TVD) при наличии инклинометрии.
+#    - Блокирует акустический импеданс во времени (`0.5` мс), дополняет края константой (`edge-padding` на половину длины вейвлета для исключения краевых эффектов), рассчитывает коэффициенты отражения $R$ и выполняет свёртку с вейвлетом.
+#    - Приводит трассу к узлам сетки куба с заданным шагом дискретизации (`DT_MS`), применяет единый масштаб амплитуд (без индивидуальной нормализации, сохраняя контрастность между скважинами) и сохраняет без обрезки краёв в `results/output_traces/`.
+# 
+# **Результат:** набор эталонных синтетических трасс в формате `.txt` в единой временной привязке и едином амплитудном масштабе куба для последующей кластеризации (по евклидовой метрике).
+# 
+
+# In[25]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+get_ipython().run_line_magic('matplotlib', 'inline')
+plt.close('all')
+
+# ======================  НАСТРОЙКИ  ======================
+TOP_DEPTH = 1469
+BOT_DEPTH = 1561
+DT_MS = 4.0
+LENGTH_MS = 200.0
+T0_MS = 0.0
+OUTPUT_DIR = os.path.join(PROJECT_DIRECTORY, "results")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+TRACE_INDEX = 0
+PHASE_DEG = 0.0          # Фазовый сдвиг вейвлета (0 = нуль-фазовый, 90 = минимально-фазовый)
+MAX_LAG_MS = 100.0       # Максимально допустимый временной сдвиг (мс)
+APPLY_TIME_SHIFT = True  # Применять временной сдвиг или нет
+# =========================================================
+
+# Отключаем логирование от lasio
+logging.getLogger('lasio').setLevel(logging.ERROR)
+
+# Настройка логирования
+logging.basicConfig(
+    filename='processing.log',
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    filemode='w'
+)
+logger = logging.getLogger(__name__)
+
+# ======================  ФУНКЦИЯ ОЧИСТКИ ДУБЛИКАТОВ  ======================
+def remove_duplicates(x, y):
+    """
+    Удаление дубликатов из массивов x и y.
+    При дубликатах x оставляет среднее значение y.
+    """
+    unique_dict = {}
+    for xi, yi in zip(x, y):
+        if xi in unique_dict:
+            if isinstance(unique_dict[xi], list):
+                unique_dict[xi].append(yi)
+            else:
+                unique_dict[xi] = [unique_dict[xi], yi]
+        else:
+            unique_dict[xi] = yi
+    
+    x_unique = []
+    y_unique = []
+    for xi in sorted(unique_dict.keys()):
+        x_unique.append(xi)
+        if isinstance(unique_dict[xi], list):
+            y_unique.append(np.mean(unique_dict[xi]))
+        else:
+            y_unique.append(unique_dict[xi])
+    
+    return np.array(x_unique), np.array(y_unique)
+
+
+def clean_data_for_interpolation(x, y):
+    """
+    Подготовка данных для интерполяции: удаление дубликатов и NaN.
+    Гарантирует строго возрастающий x с усреднением дубликатов y.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    
+    mask = np.isfinite(x) & np.isfinite(y)
+    x_clean = x[mask]
+    y_clean = y[mask]
+    
+    if len(x_clean) == 0:
+        return np.array([]), np.array([])
+    
+    return remove_duplicates(x_clean, y_clean)
+
+
+
+# ======================  ORMSBY ВЕЙВЛЕТ  ======================
+def ormsby_wavelet(f1, f2, f3, f4, dt, length_ms, phase_deg=0.0):
+    """Создание вейвлета Ормсби с возможностью фазового сдвига."""
+    n = int((length_ms / 1000.0) / dt)
+    if n % 2 == 0:
+        n += 1
+    
+    half = n // 2
+    t = np.arange(-half, half + 1) * dt
+    nfft = 2 ** int(np.ceil(np.log2(n * 4)))
+    freqs = np.abs(np.fft.fftfreq(nfft, d=dt))
+    
+    # Векторное формирование амплитудного спектра трапеции
+    spec = np.zeros(nfft, dtype=complex)
+    m1 = (freqs > f1) & (freqs <= f2)
+    m2 = (freqs > f2) & (freqs <= f3)
+    m3 = (freqs > f3) & (freqs < f4)
+    
+    spec[m1] = (freqs[m1] - f1) / (f2 - f1)
+    spec[m2] = 1.0
+    spec[m3] = 1.0 - (freqs[m3] - f3) / (f4 - f3)
+    
+    w = np.fft.fftshift(np.real(np.fft.ifft(spec)))
+    mid = nfft // 2
+    w = w[mid - n // 2 : mid + n // 2 + 1] * np.hanning(n)
+    
+    if phase_deg != 0.0:
+        w = np.real(hilbert(w) * np.exp(1j * np.deg2rad(phase_deg)))
+    
+    w_max = np.max(np.abs(w))
+    return t, (w / w_max if w_max > 0 else w)
+
+
+# ======================  ГЕНЕРАЦИЯ СИНТЕТИКИ  ======================
+def make_synthetic(
+    depth_ai, ai, md_owt, owt_ms, dt_s, 
+    f1, f2, f3, f4, len_ms, phase_deg=0.0, 
+    start_time_s=0.0, scale_factor=1.0,
+    wavelet_time=None, wavelet_amplitude=None
+):
+    """
+    Генерация синтетической трассы для кластеризации на коротких окнах (в т.ч. 12 мс / 4 отсчета):
+    - Детальный расчет R для отображения на планшете.
+    - Блокирование AI на мелкую сетку (0.5 мс) с константным дополнением краев (edge-padding),
+      чтобы исключить краевые артефакты свертки на коротких скважинах.
+    - Привязка временной сетки к узлам дискретизации сейсмического куба (start_time_s).
+    - Сохранение истинных относительных амплитуд и полярности (без индивидуальной Z-нормализации).
+    """
+    # Проверка частоты Найквиста для целевого шага дискретизации dt_s
+    nyquist_hz = 1.0 / (2.0 * dt_s)
+    if wavelet_amplitude is None and f4 >= nyquist_hz:
+        print(f"⚠️ Предупреждение: верхняя частота вейвлета ({f4} Гц) >= частоты Найквиста куба ({nyquist_hz:.1f} Гц). Возможен алиасинг.")
+
+    depth_ai_clean, ai_clean = clean_data_for_interpolation(depth_ai, ai)
+    if len(depth_ai_clean) < 2:
+        raise ValueError("Недостаточно данных AI после очистки")
+    
+    md_owt_clean, owt_ms_clean = clean_data_for_interpolation(md_owt, owt_ms)
+    if len(md_owt_clean) < 2:
+        raise ValueError("Недостаточно OWT данных после очистки")
+
+    # Детальные R и TWT на исходном шаге каротажа (для отображения на планшете)
+    depth_mid = (depth_ai_clean[1:] + depth_ai_clean[:-1]) / 2.0
+    denom_raw = ai_clean[1:] + ai_clean[:-1]
+    R_raw = np.divide(ai_clean[1:] - ai_clean[:-1], denom_raw, out=np.zeros_like(denom_raw), where=denom_raw != 0)
+    twt_R_raw = 2.0 * np.interp(depth_mid, md_owt_clean, owt_ms_clean) / 1000.0
+    twt_R_unique, R_unique = clean_data_for_interpolation(twt_R_raw, R_raw)
+    depth_R_plot = np.interp(twt_R_unique, twt_R_raw, depth_mid)
+
+    # Блокирование AI на мелкую регулярную сетку (0.5 мс = 0.0005 с)
+    twt_ai = 2.0 * np.interp(depth_ai_clean, md_owt_clean, owt_ms_clean) / 1000.0
+    dt_fine = 0.0005  # 0.5 мс
+    t_min = np.floor(twt_ai[0] / dt_fine) * dt_fine
+    t_max = np.ceil(twt_ai[-1] / dt_fine) * dt_fine
+    
+    bin_idx = np.round((twt_ai - t_min) / dt_fine).astype(int)
+    ai_binned = pd.Series(ai_clean).groupby(bin_idx).mean()
+    
+    full_idx = np.arange(0, int(round((t_max - t_min) / dt_fine)) + 1)
+    ai_reg = ai_binned.reindex(full_idx).interpolate(method='linear').bfill().ffill().to_numpy()
+    t_fine = t_min + full_idx * dt_fine
+    t_R_fine = (t_fine[1:] + t_fine[:-1]) / 2.0
+
+    # Подготовка вейвлета на сетке dt_fine (поддержка как явной передачи, так и globals)
+    if wavelet_amplitude is None and 'wavelet_amplitude' in globals():
+        wavelet_amplitude = globals()['wavelet_amplitude']
+    if wavelet_time is None and 'wavelet_time' in globals():
+        wavelet_time = globals()['wavelet_time']
+
+    if wavelet_amplitude is not None and wavelet_time is not None:
+        w_t_raw = np.asarray(wavelet_time) / 1000.0
+        # Центрируем шкалу времени вейвлета, если она задана от 0 до len_ms (как в файле с WAVELET-TFS = -64)
+        if w_t_raw[0] >= 0 and w_t_raw[-1] > 0:
+            w_t_raw = w_t_raw - (w_t_raw[0] + w_t_raw[-1]) / 2.0
+        w_t = np.arange(w_t_raw[0], w_t_raw[-1] + dt_fine / 2, dt_fine)
+        w = np.interp(w_t, w_t_raw, wavelet_amplitude, left=0.0, right=0.0)
+    else:
+        w_t, w = ormsby_wavelet(f1, f2, f3, f4, dt_fine, len_ms, phase_deg)
+
+    # Константное дополнение краев AI (edge-padding) на половину длины вейвлета
+    # Это исключает затухание амплитуды к нулю на коротких 12 мс интервалах
+    pad_len = len(w) // 2
+    ai_padded = np.pad(ai_reg, pad_width=pad_len, mode='edge')
+
+    denom_padded = ai_padded[1:] + ai_padded[:-1]
+    R_padded = np.divide(
+        ai_padded[1:] - ai_padded[:-1], 
+        denom_padded, 
+        out=np.zeros_like(denom_padded), 
+        where=denom_padded != 0
+    )
+
+    # Свертка и вырезка строго исходного интервала скважины
+    synth_padded = convolve(R_padded, w, mode='same')
+    synth_fine = synth_padded[pad_len : pad_len + len(t_R_fine)]
+
+    # Приведение к целевому шагу dt_s с точной привязкой к узлам сетки куба (start_time_s)
+    t_reg_start = start_time_s + np.floor((t_R_fine[0] - start_time_s) / dt_s) * dt_s
+    t_reg_end = start_time_s + np.ceil((t_R_fine[-1] - start_time_s) / dt_s) * dt_s
+    t_reg = np.arange(t_reg_start, t_reg_end + dt_s / 2, dt_s)
+    synth = np.interp(t_reg, t_R_fine, synth_fine)
+
+    # Единое масштабирование (без индивидуальной Z-нормализации)
+    # По умолчанию scale_factor=1.0 сохраняет физические амплитуды (R * A_wavelet).
+    # Чтобы привести амплитуды синтетики к масштабу реального куба, передайте в scale_factor
+    # отношение RMS_куба / RMS_синтетики_по_всем_скважинам.
+    if scale_factor != 1.0:
+        synth = synth * scale_factor
+
+    return t_reg, synth, depth_R_plot, R_unique, twt_R_unique, w_t, w
+
+
+
+# ======================  СПЕКТР ИЗ SEG-Y  ======================
+def show_spectrum(sgy_file, trace_index):
+    """
+    Отображение спектра трассы из SEG-Y файла
+    """
+    with segyio.open(sgy_file, "r", ignore_geometry=True) as segyfile:
+        trace = segyfile.trace[trace_index]
+        sample_interval_us = segyfile.bin[segyio.BinField.Interval]
+        dt_s = sample_interval_us / 1_000_000.0
+    
+    trace_centered = trace - np.mean(trace)
+    window = np.hanning(len(trace_centered))
+    trace_windowed = trace_centered * window
+    
+    fft_vals = np.fft.rfft(trace_windowed)
+    fft_freqs = np.fft.rfftfreq(len(trace_windowed), d=dt_s)
+    amp = np.abs(fft_vals)
+    amp_db = 20 * np.log10(amp + 1e-10)
+    
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 10))
+    
+    ax1.plot(fft_freqs, amp, color='darkblue', linewidth=1.5)
+    ax1.fill_between(fft_freqs, amp, color='lightblue', alpha=0.3)
+    ax1.set_title(f"Амплитудный спектр трассы №{trace_index} (линейная шкала)", fontsize=14)
+    ax1.set_xlabel("Частота (Гц)", fontsize=12)
+    ax1.set_ylabel("Амплитуда", fontsize=12)
+    ax1.set_xlim(0, 125)
+    ax1.grid(True, alpha=0.3, linestyle='--')
+    
+    ax2.plot(fft_freqs, amp_db, color='darkred', linewidth=1.5)
+    ax2.fill_between(fft_freqs, amp_db, color='lightcoral', alpha=0.3)
+    ax2.set_title(f"Амплитудный спектр трассы №{trace_index} (логарифмическая шкала)", fontsize=14)
+    ax2.set_xlabel("Частота (Гц)", fontsize=12)
+    ax2.set_ylabel("Амплитуда (дБ)", fontsize=12)
+    ax2.set_xlim(0, 125)
+    ax2.grid(True, alpha=0.3, linestyle='--')
+    
+    plt.tight_layout()
+    plt.show()
+
+
+# ======================  ПОИСК TIME SHIFT  ======================
+def find_time_shift(real_trace, dt_sgy_ms, depth_ai, ai, md_owt, owt_ms, dt_ms,
+                    f1, f2, f3, f4, len_ms, phase_deg=0.0, max_lag_ms=100.0, plot=False):
+    """Поиск временного сдвига и полярности по заранее загруженной реальной трассе."""
+    try:
+        t_real_ms = np.arange(len(real_trace)) * dt_sgy_ms
+        twt_ms_well = owt_ms * 2.0
+        
+        buffer_ms = 30.0
+        idx_start = np.argmin(np.abs(t_real_ms - max(0, twt_ms_well[0] - buffer_ms)))
+        idx_end = np.argmin(np.abs(t_real_ms - (twt_ms_well[-1] + buffer_ms)))
+        
+        real_crop = real_trace[idx_start:idx_end]
+        t_real_crop = t_real_ms[idx_start:idx_end]
+        
+        if np.std(real_crop) < 1e-12:
+            raise ValueError("Реальная трасса имеет нулевую дисперсию")
+        
+        t_synth, synth, _, _, _, _, _ = make_synthetic(
+            depth_ai, ai, md_owt, owt_ms, dt_ms / 1000.0, f1, f2, f3, f4, len_ms, phase_deg
+        )
+        t_synth_ms = t_synth * 1000.0
+        synth_res = np.interp(t_real_crop, t_synth_ms, synth, left=0.0, right=0.0)
+        
+        if np.std(synth_res) < 1e-12:
+            raise ValueError("Синтетика имеет нулевую дисперсию")
+        
+        real_norm = (real_crop - np.mean(real_crop)) / np.std(real_crop)
+        synth_norm = (synth_res - np.mean(synth_res)) / np.std(synth_res)
+        
+        corr_full = np.correlate(synth_norm, real_norm, mode='full')
+        lags_full = np.arange(-len(real_norm) + 1, len(real_norm))
+        
+        max_lag_samples = min(int(max_lag_ms / dt_sgy_ms), len(real_norm) - 1)
+        mask_lags = (lags_full >= -max_lag_samples) & (lags_full <= max_lag_samples)
+        corr, lag_indices = corr_full[mask_lags], lags_full[mask_lags]
+        
+        max_idx = np.argmax(np.abs(corr))
+        lag = lag_indices[max_idx]
+        
+        # Субпиксельное уточнение пика параболой
+        frac_offset = 0.0
+        if 0 < max_idx < len(corr) - 1:
+            y0, y1, y2 = np.abs(corr[max_idx - 1 : max_idx + 2])
+            denom = y0 - 2 * y1 + y2
+            if abs(denom) > 1e-12:
+                frac_offset = 0.5 * (y0 - y2) / denom
+        
+        time_shift_ms = (lag + frac_offset) * dt_sgy_ms
+        polarity = 1 if corr[max_idx] > 0 else -1
+        max_corr = np.abs(corr[max_idx]) / len(real_norm)
+        
+        if plot:
+            synth_shifted = np.interp(t_real_crop - time_shift_ms, t_synth_ms, synth * polarity, left=0.0, right=0.0)
+            fig, axes = plt.subplots(1, 3, figsize=(16, 6))
+            
+            axes[0].plot(real_crop, t_real_crop, 'k-', lw=2, label='Реальная трасса')
+            axes[0].plot(synth_res * polarity, t_real_crop, 'g--', lw=1.5, alpha=0.7, label='Без сдвига')
+            axes[0].plot(synth_shifted, t_real_crop, 'r-', lw=1.5, label=f'Сдвиг {time_shift_ms:.1f} мс (пол. {polarity})')
+            axes[0].set(xlim=(-3, 3), ylabel='Время (мс)', xlabel='Амплитуда', title='Сравнение трасс')
+            axes[0].invert_yaxis()
+            
+            axes[1].plot(lag_indices * dt_sgy_ms, np.abs(corr), 'b-', lw=1.5)
+            axes[1].axvline(x=time_shift_ms, color='r', ls='--', label=f'Сдвиг: {time_shift_ms:.1f} мс')
+            axes[1].set(xlabel='Временной сдвиг (мс)', ylabel='Корреляция', title='Кросс-корреляция')
+            
+            synth_sh_norm = (synth_shifted - np.mean(synth_shifted)) / (np.std(synth_shifted) + 1e-10)
+            axes[2].plot(real_norm, t_real_crop, 'k-', lw=2, label='Реальная (норм.)')
+            axes[2].plot(synth_sh_norm, t_real_crop, 'r-', lw=1.5, label='Синтетика (норм.)')
+            axes[2].set(xlim=(-3, 3), ylabel='Время (мс)', xlabel='Норм. амплитуда', title=f'После сдвига (R={max_corr:.3f})')
+            axes[2].invert_yaxis()
+            
+            for ax in axes:
+                ax.grid(True, alpha=0.3, ls='--')
+                ax.legend()
+            plt.tight_layout()
+            plt.show()
+            
+        return time_shift_ms, polarity
+    except Exception as e:
+        if plot:
+            print(f"  [!] Ошибка при расчете временного сдвига: {e}")
+        logger.error(f"Ошибка в find_time_shift: {e}")
+        return None
+
+
+# ======================  ПЛАНШЕТ (MATPLOTLIB)  ======================
+def plot_all(depth_ai, ai, depth_R, R, wavelet_t, wavelet_w, t_synth, synth, twt_R,
+             depth_label='MD', title_suffix=""):
+    """
+    Создание статического планшета с использованием Matplotlib.
+    Перед построением данные очищаются от дубликатов.
+    """
+    # Очистка входных данных
+    depth_ai_clean, ai_clean = clean_data_for_interpolation(depth_ai, ai)
+    depth_R_clean, R_clean = clean_data_for_interpolation(depth_R, R)
+    twt_R_clean, R_for_plot = clean_data_for_interpolation(twt_R, R)
+    depth_for_synth_clean = np.interp(t_synth, twt_R_clean, depth_R_clean,
+                                      left=depth_R_clean[0], right=depth_R_clean[-1])
+    
+    # Создаем фигуру и сетку 
+    fig = plt.figure(figsize=(15, 11))
+    gs = fig.add_gridspec(2, 4, height_ratios=[0.8, 0.2], hspace=0.25, wspace=0.3)
+    
+    # Создаем оси для верхней строки (каротажи и синтетика)
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax2 = fig.add_subplot(gs[0, 1], sharey=ax1)
+    ax3 = fig.add_subplot(gs[0, 2], sharey=ax1)
+    ax4 = fig.add_subplot(gs[0, 3], sharey=ax1)
+    
+    # Создаем ось для нижней строки (вейвлет на всю ширину)
+    ax_wavelet = fig.add_subplot(gs[1, :])
+    
+    # --- 1. Акустический импеданс ---
+    ax1.plot(ai_clean, depth_ai_clean, color='blue', linewidth=2)
+    ax1.set_title('Акустический импеданс', fontsize=12, pad=10)
+    ax1.set_xlabel('AI (м/с·г/см³)')
+    ax1.set_ylabel(f'{depth_label} (м)')
+    ax1.grid(True, alpha=0.3, linestyle='--')
+    
+    # --- 2. Коэффициенты отражения ---
+    ax2.plot(R_clean, depth_R_clean, color='black', linewidth=1.5)
+    ax2.axvline(x=0, linestyle='--', color='gray', alpha=0.7)
+    ax2.set_title('Коэффициенты отражения', fontsize=12, pad=10)
+    ax2.set_xlabel('R')
+    ax2.grid(True, alpha=0.3, linestyle='--')
+    
+    # --- 3. Время пробега (TWT) ---
+    ax3.plot(twt_R_clean * 1000, depth_R_clean, color='purple', linewidth=2)
+    ax3.set_title('Время пробега (TWT)', fontsize=12, pad=10)
+    ax3.set_xlabel('TWT (мс)')
+    ax3.grid(True, alpha=0.3, linestyle='--')
+    
+    # --- 4. Синтетическая трасса ---
+    ax4.plot(synth, depth_for_synth_clean, color='green', linewidth=1.5)
+    ax4.fill_betweenx(depth_for_synth_clean, 0, synth, where=(synth>=0), color=(0.0, 0.7, 0.0, 0.3), interpolate=True)
+    ax4.fill_betweenx(depth_for_synth_clean, 0, synth, where=(synth<0), color=(0.7, 0.0, 0.0, 0.15), interpolate=True)
+    ax4.axvline(x=0, linestyle='--', color='gray', alpha=0.7)
+    ax4.set_title('Синтетическая трасса', fontsize=12, pad=10)
+    ax4.set_xlabel('Amplitude')
+    ax4.grid(True, alpha=0.3, linestyle='--')
+    
+    # Настройка и инверсия вертикальных осей (глубина идет вниз)
+    ax1.invert_yaxis()
+    # Скрываем подписи делений по оси Y для смежных графиков, так как они делят общую ось
+    plt.setp(ax2.get_yticklabels(), visible=False)
+    plt.setp(ax3.get_yticklabels(), visible=False)
+    plt.setp(ax4.get_yticklabels(), visible=False)
+    
+    # --- 5. Вейвлет импульс (Нижний график) ---
+    w_t_ms = wavelet_t * 1000.0
+    ax_wavelet.plot(w_t_ms, wavelet_w, color='red', linewidth=2)
+    ax_wavelet.fill_between(w_t_ms, 0, wavelet_w, color='red', alpha=0.2)
+    ax_wavelet.axhline(y=0, linestyle='--', color='gray', alpha=0.7)
+    if 'wavelet_amplitude' in globals() and wavelet_amplitude is not None:
+        ax_wavelet.set_title('Загруженный сейсмический импульс (Wavelet отсчеты)', fontsize=12, pad=10)
+    else:
+        ax_wavelet.set_title('Импульс Ормсби (Ormsby wavelet)', fontsize=12, pad=10)
+    ax_wavelet.set_xlabel('Время (мс)')
+    ax_wavelet.set_ylabel('Амплитуда')
+    ax_wavelet.grid(True, alpha=0.3, linestyle='--')
+    
+    # Общий заголовок фигуры
+    fig.suptitle(f"Синтетический планшет {title_suffix} (Глубинная привязка)", 
+                 fontsize=14, y=0.98, weight='bold')
+    
+    plt.show()
+
+
+# ======================  СОХРАНЕНИЕ ТРАССЫ  ======================
+def save_shifted_trace(t_synth, synth, shift_ms, output_txt):
+    """
+    Сохранение сдвинутой синтетической трассы без обрезки краев,
+    чтобы не терять отсчеты целевого интервала при временном сдвиге.
+    """
+    t_final_ms = t_synth * 1000.0 + shift_ms
+    
+    if len(t_final_ms) == 0:
+        raise ValueError("Синтетическая трасса пуста")
+    
+    header = f"Time(ms)  Amplitude (Shifted)\nShift: {shift_ms:.2f} ms\n"
+    np.savetxt(output_txt, np.column_stack((t_final_ms, synth)),
+               fmt='%.6f', header=header, comments='# ')
+    return output_txt
+
+
+# ======================  ФУНКЦИЯ ЧТЕНИЯ LAS  ======================
+def read_las(filepath, top_depth=None, bot_depth=None):
+    with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
+        lines = f.read().splitlines()
+
+    in_curve, in_data = False, False
+    curve_names = []
+    null_value = -999.25
+    data_rows = []
+
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith('#'):
+            continue
+        if 'NULL' in s and not in_curve and not in_data:
+            m = re.search(r'NULL\s*\.?\s*(-?\d+\.?\d*)', s, re.IGNORECASE)
+            if m:
+                null_value = float(m.group(1))
+        elif s.startswith('~'):
+            upper_s = s.upper()
+            in_curve = upper_s.startswith('~C')
+            in_data = upper_s.startswith('~A')
+            continue
+
+        if in_curve:
+            name = s.split('.')[0].split()[0].upper()
+            if name:
+                curve_names.append(name)
+        elif in_data:
+            parts = s.split()
+            if len(parts) >= len(curve_names):
+                try:
+                    data_rows.append([float(x) for x in parts[:len(curve_names)]])
+                except ValueError:
+                    continue
+
+    if not data_rows:
+        raise ValueError(f"Нет данных в {filepath}")
+
+    arr = np.array(data_rows, dtype=float)
+    arr[arr == null_value] = np.nan
+
+    depth_idx = next((i for i, n in enumerate(curve_names) if n in ('DEPT', 'MD', 'DEPTH')), None)
+    if depth_idx is None:
+        raise ValueError(f"Глубина не найдена в {filepath}. Кривые: {curve_names}")
+    depth = arr[:, depth_idx]
+
+    ai_idx = next((i for i, n in enumerate(curve_names) if n in ('AI_DEM', 'AI', 'IMP', 'P_IMP')), None)
+    if ai_idx is not None:
+        ai = arr[:, ai_idx]
+    elif 'AC' in curve_names and 'DEN' in curve_names:
+        ac = arr[:, curve_names.index('AC')]
+        den = arr[:, curve_names.index('DEN')]
+        ai = (1.0 / (ac * 1e-6)) * den * 1000.0
+    else:
+        raise ValueError(f"Не найдены кривые AI или AC+DEN в {filepath}. Кривые: {curve_names}")
+
+    if top_depth is not None and bot_depth is not None:
+        mask = (depth >= top_depth) & (depth <= bot_depth)
+        depth, ai = depth[mask], ai[mask]
+
+    return clean_data_for_interpolation(depth, ai)
+
+    
+# ======================  Вспомогательная функция для безопасного ввода чисел  ======================    
+def ask_float(prompt, default, min_val=None):
+    val_str = input(prompt).strip()
+    if not val_str:
+        return default
+    try:
+        val = float(val_str)
+        if min_val is not None and val < min_val:
+            print(f"  ⚠️ Значение меньше {min_val}, оставлено {default}")
+            return default
+        return val
+    except ValueError:
+        print(f"  ⚠️ Неверный ввод, оставлено {default}")
+        return default
+
+# ======================  MAIN  ======================
+def main():
+    global DT_MS, TOP_DEPTH, BOT_DEPTH, LENGTH_MS, PHASE_DEG, MAX_LAG_MS, APPLY_TIME_SHIFT, md_owt, owt_ms
+    
+    required_vars = ['LAS_FILES_LIST', 'SGY_PATH', 'OWT_PATH', 'md_owt', 'owt_ms']
+    missing = [v for v in required_vars if v not in globals()]
+    if missing:
+        print(f"❌ Не найдены глобальные переменные: {missing}. Сначала запустите ячейку инициализации.")
+        return
+
+    md_owt, owt_ms = clean_data_for_interpolation(md_owt, owt_ms)
+    las_files = LAS_FILES_LIST
+    total = len(las_files)
+    print(f"\n📋 LAS-файлов: {total}")
+
+    # 1. Глубины обрезки
+    print("\n" + "="*60 + "\n  ГЛУБИНЫ ОБРЕЗКИ LAS-ФАЙЛОВ\n" + "="*60)
+    print(f"  Текущие: TOP = {TOP_DEPTH} м, BOT = {BOT_DEPTH} м (Enter — оставить)")
+    TOP_DEPTH = ask_float("  📏 Введите TOP (м): ", TOP_DEPTH)
+    BOT_DEPTH = ask_float("  📏 Введите BOT (м): ", BOT_DEPTH)
+    if TOP_DEPTH >= BOT_DEPTH:
+        print(f"  ❌ TOP >= BOT! Возвращаю по умолчанию: 1469 и 1561 м")
+        TOP_DEPTH, BOT_DEPTH = 1469, 1561
+    print(f"  ✅ Установлено: TOP = {TOP_DEPTH} м, BOT = {BOT_DEPTH} м")
+
+    # 2. Параметры вейвлета (если не загружен внешний)
+    use_external_wavelet = 'wavelet_amplitude' in globals() and wavelet_amplitude is not None
+    f1, f2, f3, f4 = 10, 15, 60, 65
+    if use_external_wavelet:
+        print("\n  ℹ️ Используется загруженный внешний импульс. Спектр и Ормсби пропущены.")
+    else:
+        print("\n" + "="*60 + "\n  ПАРАМЕТРЫ ИМПУЛЬСА ОРМСБИ\n" + "="*60)
+        LENGTH_MS = ask_float(f"  📏 Длина импульса (мс, тек. {LENGTH_MS}): ", LENGTH_MS, min_val=50.0)
+        PHASE_DEG = ask_float(f"  🔄 Фаза вейвлета (град, тек. {PHASE_DEG}): ", PHASE_DEG)
+        show_spectrum(SGY_PATH, TRACE_INDEX)
+        
+        freqs_in = input("\n  👇 Частоты фильтра (4 числа, напр. 15 20 55 60): ").strip().split()
+        if len(freqs_in) == 4:
+            try:
+                f1, f2, f3, f4 = map(float, freqs_in)
+            except ValueError:
+                pass
+        print(f"  ✅ Частоты Ормсби: {f1}, {f2}, {f3}, {f4} Гц")
+
+    # 3. Временной сдвиг
+    shift_choice = input("\n  🔄 Применять временной сдвиг? (yes/no): ").strip().lower()
+    while shift_choice not in ['yes', 'no', 'y', 'n']:
+        shift_choice = input("  Введите 'yes' или 'no': ").strip().lower()
+    APPLY_TIME_SHIFT = shift_choice in ['yes', 'y']
+    MAX_LAG_MS = ask_float(f"  ⏱ Максимальный сдвиг (мс, тек. {MAX_LAG_MS}): ", MAX_LAG_MS, min_val=0.0) if APPLY_TIME_SHIFT else 0.0
+
+    # 4. Режим визуализации
+    viz_mode = input("\n  🎨 Режим визуализации (none/first/choose/all): ").strip().lower()
+    while viz_mode not in ['none', 'first', 'choose', 'all']:
+        viz_mode = input("  Введите 'none', 'first', 'choose' или 'all': ").strip().lower()
+
+    plot_indices = set()
+    if viz_mode == 'first':
+        plot_indices.add(0)
+    elif viz_mode == 'all':
+        plot_indices = set(range(total)) if input("  ⚠️ Отрисовать все? (y/n): ").strip().lower() == 'y' else {0}
+    elif viz_mode == 'choose':
+        for i in range(min(30, total)):
+            print(f"  {os.path.basename(las_files[i])}")
+        while True:
+            choice = input("\n  🔍 Название файла: ").strip()
+            matches = [(i, os.path.basename(f)) for i, f in enumerate(las_files) if choice and choice.lower() in os.path.basename(f).lower()]
+            if len(matches) == 1:
+                plot_indices.add(matches[0][0])
+                print(f"  ✅ {matches[0][1]}")
+                break
+            elif len(matches) > 1:
+                for j, (_, name) in enumerate(matches, 1):
+                    print(f"  {j}. {name}")
+                sub = input(f"  🔢 Номер (1-{len(matches)}): ").strip()
+                if sub.isdigit() and 1 <= int(sub) <= len(matches):
+                    plot_indices.add(matches[int(sub) - 1][0])
+                    break
+            else:
+                print(f"  ❌ Не найдено: '{choice}'")
+
+    DT_MS = ask_float(f"\n  Шаг дискретизации (мс, тек. {DT_MS}): ", DT_MS, min_val=0.1)
+    DT_S = DT_MS / 1000.0
+
+    # Предварительная подготовка опорной трассы SEG-Y и инклинометрии
+    if 'data_cube' in globals() and data_cube is not None:
+        real_trace = data_cube[TRACE_INDEX]
+        dt_sgy_ms = dt_ms_cube
+    else:
+        with segyio.open(SGY_PATH, "r", ignore_geometry=True) as f:
+            real_trace = f.trace[TRACE_INDEX]
+            dt_sgy_ms = f.bin[segyio.BinField.Interval] / 1000.0
+
+    has_incl = 'incl_data' in globals() and incl_data is not None
+    if has_incl:
+        md_incl_clean, tvd_incl_clean = clean_data_for_interpolation(incl_data['md'], incl_data['tvd'])
+
+    # Единый калибровочный сдвиг (отображение)
+    global_shift_ms, global_polarity = 0.0, 1
+    # Расчет единого масштабного коэффициента по опорному окну куба
+    global_scale_factor = 1.0
+    if total > 0:
+        try:
+            d0, ai0 = read_las(las_files[0], top_depth=TOP_DEPTH, bot_depth=BOT_DEPTH)
+            t_s0, syn0, _, _, _, _, _ = make_synthetic(
+                d0, ai0, md_owt, owt_ms, DT_S, f1, f2, f3, f4, LENGTH_MS, PHASE_DEG
+            )
+            # Вырезаем целевой временной интервал из куба (или опорной трассы)
+            t_cube_ms = np.arange(len(real_trace)) * dt_sgy_ms
+            twt_min_ms = np.min(owt_ms * 2.0)
+            twt_max_ms = np.max(owt_ms * 2.0)
+            
+            if 'data_cube' in globals() and data_cube is not None:
+                mask_cube = (t_cube_ms >= twt_min_ms) & (t_cube_ms <= twt_max_ms)
+                rms_cube = np.sqrt(np.mean(data_cube[:, mask_cube] ** 2))
+            else:
+                mask_cube = (t_cube_ms >= twt_min_ms) & (t_cube_ms <= twt_max_ms)
+                rms_cube = np.sqrt(np.mean(real_trace[mask_cube] ** 2))
+                
+            rms_synth = np.sqrt(np.mean(syn0 ** 2))
+            if rms_synth > 1e-12 and rms_cube > 0:
+                global_scale_factor = rms_cube / rms_synth
+                print(f"  ✅ Единый масштабный коэффициент (куб/синтетика): {global_scale_factor:.2f}")
+        except Exception as e:
+            print(f"  ⚠️ Не удалось вычислить масштаб куба ({e}), оставлен scale_factor = 1.0")
+            
+
+    if APPLY_TIME_SHIFT and total > 0:
+        try:
+            d0, ai0 = read_las(las_files[0], top_depth=TOP_DEPTH, bot_depth=BOT_DEPTH)
+            res = find_time_shift(real_trace, dt_sgy_ms, d0, ai0, md_owt, owt_ms,
+                                  DT_MS, f1, f2, f3, f4, LENGTH_MS, PHASE_DEG, MAX_LAG_MS,
+                                  plot=(viz_mode != 'none'))
+            if res is not None:
+                global_shift_ms, global_polarity = res
+                print(f"\n  ✅ Единый калибровочный сдвиг для всех файлов: {global_shift_ms:.2f} мс (полярность: {global_polarity})")
+            else:
+                print("\n  ⚠️ Не удалось определить сдвиг, для всех файлов будет использован 0.0 мс")
+        except Exception as e:
+            print(f"\n  ⚠️ Ошибка калибровки сдвига ({e}), используется 0.0 мс")
+
+    output_traces_path = os.path.join(OUTPUT_DIR, "output_traces")
+    os.makedirs(output_traces_path, exist_ok=True)
+
+    def run_synthetic_branch(d_ai, val_ai, d_owt, val_owt, depth_lbl, title_sfx, show):
+        t_s, syn, d_R, R_val, twt_R_val, wt, ww = make_synthetic(
+            d_ai, val_ai, d_owt, val_owt, DT_S, f1, f2, f3, f4, LENGTH_MS, PHASE_DEG,
+            scale_factor=global_scale_factor
+        )
+        syn *= global_polarity
+        out_file = os.path.join(output_traces_path, f"{base_name}.txt")
+        save_shifted_trace(t_s, syn, global_shift_ms, out_file)
+        if show:
+            plot_all(d_ai, val_ai, d_R, R_val, wt, ww, (t_s * 1000.0 + global_shift_ms) / 1000.0,
+                     syn, twt_R_val, depth_label=depth_lbl, title_suffix=title_sfx)
+        return out_file
+
+    print(f"\n{'='*60}\n  ОБРАБОТКА {total} ФАЙЛОВ (планшетов: {len(plot_indices)})\n{'='*60}\n")
+    success_count, error_count = 0, 0
+        
+    for idx in tqdm(range(total), desc="🔄 Обработка", unit="файл", ncols=80):
+        las_file = las_files[idx]
+        if not os.path.exists(las_file):
+            error_count += 1
+            continue
+
+        base_name = os.path.splitext(os.path.basename(las_file))[0]
+        show_plots = idx in plot_indices
+
+        try:
+            depth_ai, ai = read_las(las_file, top_depth=TOP_DEPTH, bot_depth=BOT_DEPTH)
+
+            if has_incl:
+                try:
+                    tvd_ai, ai_c = clean_data_for_interpolation(np.interp(depth_ai, md_incl_clean, tvd_incl_clean), ai)
+                    tvd_owt, owt_c = clean_data_for_interpolation(np.interp(md_owt, md_incl_clean, tvd_incl_clean), owt_ms)
+                    out_f = run_synthetic_branch(tvd_ai, ai_c, tvd_owt, owt_c, 'TVD', f"(LAS: {base_name}, TVD)", show_plots)
+                    if show_plots:
+                        print(f"  ✅ Сохранена TVD-версия: {os.path.basename(out_f)}")
+                except Exception as e:
+                    if show_plots:
+                        print(f"  ⚠️ Ошибка TVD ({e}), создаю MD-версию")
+                    run_synthetic_branch(depth_ai, ai, md_owt, owt_ms, 'MD', f"(LAS: {base_name}, MD - запасной)", show_plots)
+            else:
+                run_synthetic_branch(depth_ai, ai, md_owt, owt_ms, 'MD', f"(LAS: {base_name})", show_plots)
+            
+            success_count += 1
+        except Exception as e:
+            print(f"  ❌ Ошибка обработки {base_name}: {e}")
+            error_count += 1
+
+
+    print(f"\n{'='*60}\n  ✅ ГОТОВО! Файлы в: {OUTPUT_DIR}")
+    print(f"  📊 Успешно: {success_count}/{total} | ❌ Ошибок: {error_count}\n{'='*60}")
+
+
+# ======================  ЗАПУСК  ======================
+if __name__ == "__main__":
+    main()
+
+
+# ---
+# # 3. Подготовка эталонных окон и расчет признаков:
+
+# На данном этапе из синтетических скважинных трасс формируются эталонные сейсмические окна фиксированной длины `win_len`, полностью согласованные по временному шагу (`DT_ETALON`) и размерности с целевым интервалом куба.
+# 
+# **Режимы выбора интервала:**
+# - `auto` — автоматически использовать безопасный временной интервал, покрываемый всеми эталонными трассами
+# - `manual` — задать интервал вручную по графику вертикальных эталонных трасс
+# 
+# **Основные шаги:**
+# 1. Загружает синтетические трассы из папки `output_traces` и анализирует их временные диапазоны для поиска общего безопасного интервала (`safe_start` – `safe_end`)
+# 2. Формирует базовое эталонное окно длиной `win_len` отсчётов на регулярной временной сетке с шагом `DT_ETALON` (в режиме `auto` или `manual`)
+# 3. Проверяет совместимость длины окна `win_len` с мощностью целевого пласта в кубе (по 95-му процентилю интервала между поверхностями кровли и подошвы)
+# 4. Если окно длиннее допустимого — симметрично корректирует его границы вокруг центра до `max_win_len` отсчётов без искажения частотного состава сигнала
+# 5. Нарезает эталонные окна по итоговой временной сетке (`np.interp`), выполняет их z-нормализацию (нулевое среднее и единичное СКО) и рассчитывает нормализованные огибающие через преобразование Гильберта
+# 
+# **Результат:** сформированные и нормализованные эталонные окна `amp_etalons` (форма волны) и `amp_etalons_env` (огибающая) заданной длины `win_len` для последующей кросс-корреляции с окнами сейсмического куба.
+# 
+
+# In[26]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+get_ipython().run_line_magic('matplotlib', 'inline')
+plt.close('all')
+
+os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
+os.environ['OMP_NUM_THREADS'] = '1'
+
+# ====================== НАСТРОЙКИ ======================
+TRACE_DIRECTORY = os.path.join(OUTPUT_DIR, "output_traces")
+DT_ETALON = DT_MS if 'DT_MS' in globals() else 4.0  # шаг эталона (мс)
+USE_MEDIAN_FILTER = False
+# =======================================================
+
+# ---------- Загрузка эталонов из папки ----------
+if not os.path.isdir(TRACE_DIRECTORY):
+    raise FileNotFoundError(f"❌ Папка не найдена: {TRACE_DIRECTORY}")
+
+trace_files = sorted(glob.glob(os.path.join(TRACE_DIRECTORY, "*.txt")))
+if not trace_files:
+    raise FileNotFoundError(f"❌ В папке {TRACE_DIRECTORY} нет .txt файлов")
+
+raw_traces = []
+for fpath in trace_files:
+    data = np.loadtxt(fpath, skiprows=1)
+    raw_traces.append((data[:, 0], data[:, 1]))
+
+print(f"📁 Загружено эталонных трасс: {len(raw_traces)}")
+
+# ---------- Анализ длины трасс и выбор интервала ----------
+t_mins = np.array([t.min() for t, _ in raw_traces])
+t_maxs = np.array([t.max() for t, _ in raw_traces])
+safe_start, safe_end = t_mins.max(), t_maxs.min()
+
+print("\n--- Анализ эталонных трасс ---")
+if safe_start < safe_end:
+    print(f"Безопасный интервал (покрывается ВСЕМИ трассами): {safe_start:.1f} – {safe_end:.1f} мс")
+else:
+    safe_start = safe_end = None
+    print("⚠️ Общего интервала нет – некоторые трассы короче других.")
+print(f"Шаг дискретизации: {DT_ETALON} мс")
+
+def request_interval(s_start=None, s_end=None):
+    print("\nВведите начальное и конечное время (в мс) через пробел.")
+    if s_start is not None and s_end is not None:
+        print(f"Рекомендуемый безопасный интервал: {s_start:.1f} – {s_end:.1f} мс")
+        
+    while True:
+        parts = input("Введите 'начало конец' (например, 400 450): ").strip().split()
+        if len(parts) == 2:
+            try:
+                ts, te = float(parts[0].replace(',', '.')), float(parts[1].replace(',', '.'))
+                if ts < te:
+                    return ts, te
+                print("Ошибка: начало должно быть меньше конца.")
+            except ValueError:
+                print("Ошибка: введите числа.")
+        else:
+            print("Ошибка: нужно ввести ровно два числа.")
+
+
+print("\nВыберите режим задания временного интервала:\n  auto   – безопасный интервал\n  manual – ввести вручную")
+mode = input("Введите 'auto' или 'manual': ").strip().lower()
+while mode not in ('auto', 'manual'):
+    mode = input("Пожалуйста, введите 'auto' или 'manual': ").strip().lower()
+
+if mode == 'auto' and safe_start is not None:
+    t_start, t_end = safe_start, safe_end
+    print(f"Автоматически выбран интервал: {t_start:.1f} – {t_end:.1f} мс")
+else:
+    if mode == 'auto':
+        print("⚠️ Нет общего безопасного интервала! Переключение в ручной режим.")
+    else:
+        plt.figure(figsize=(10, 8))
+        for idx, (t, amp) in enumerate(raw_traces):
+            plt.plot(amp, t, linewidth=1, alpha=0.6, label=f'Трасса {idx+1}')
+        plt.title("Визуализация эталонных трасс для выбора интервала", fontsize=14, pad=15)
+        plt.xlabel("Амплитуда")
+        plt.ylabel("Время (мс)")
+        plt.gca().invert_yaxis()
+        plt.grid(True, alpha=0.3, linestyle='--')
+        if len(raw_traces) <= 15:
+            plt.legend(loc='upper right', bbox_to_anchor=(1.15, 1))
+        plt.tight_layout()
+        plt.show()
+    t_start, t_end = request_interval(safe_start, safe_end)
+
+# Ограничиваем границы глобальным диапазоном эталонов
+t_min_global, t_max_global = t_mins.min(), t_maxs.max()
+t_start = np.clip(t_start, t_min_global, t_max_global)
+t_end = np.clip(t_end, t_min_global, t_max_global)
+if t_start >= t_end:
+    raise ValueError("Начало интервала должно быть меньше конца.")
+print(f"Выбран общий интервал: {t_start:.1f} – {t_end:.1f} мс")
+
+# ---------- Проверка совместимости с кубом и определение длины окна ----------
+time_etalon = np.arange(t_start, t_end + DT_ETALON / 2, DT_ETALON)
+win_len = len(time_etalon)
+
+if all(v in globals() for v in ('data_cube', 'top_on_traces', 'bot_on_traces')):
+    diff = bot_on_traces - top_on_traces
+    print("\n" + "="*60 + "\nСТАТИСТИКА ИНТЕРВАЛОВ МЕЖДУ ПОВЕРХНОСТЯМИ\n" + "="*60)
+    print(f"  Количество трасс:      {len(diff):6d}")
+    print(f"  Мин / Макс:            {np.min(diff):6.1f} / {np.max(diff):6.1f} мс")
+    print(f"  Средний / Медианный:   {np.mean(diff):6.1f} / {np.median(diff):6.1f} мс")
+    pcts = " | ".join(f"{p}%: {np.percentile(diff, p):.1f}" for p in (10, 25, 50, 75, 90, 95, 99))
+    print(f"  Процентили (мс):       {pcts}\n" + "="*60)
+
+    max_interval_ms = np.nanpercentile(diff, 95)
+    max_win_len = int(max_interval_ms / DT_ETALON)
+    print(f"\n  95-й процентиль: {max_interval_ms:.1f} мс -> макс. окно: {max_win_len} отсч. ({max_win_len * DT_ETALON:.1f} мс)")
+
+    if max_win_len < 2:
+        raise RuntimeError("Интервал между поверхностями слишком мал. Проверьте данные или уменьшите DT_ETALON.")
+
+    if win_len > max_win_len:
+        print(f"⚠️ Длина окна ({win_len} отсч.) > допустимой ({max_win_len} отсч.). Обрезка вокруг центра без искажения частоты...")
+        t_mid = 0.5 * (t_start + t_end)
+        half_span = 0.5 * (max_win_len - 1) * DT_ETALON
+        t_start_new = t_mid - half_span
+        time_etalon = t_start_new + np.arange(max_win_len) * DT_ETALON
+        win_len = max_win_len
+        print(f"   Новый интервал эталона: {time_etalon[0]:.1f} – {time_etalon[-1]:.1f} мс ({win_len} отсч., шаг {DT_ETALON} мс)")
+    else:
+        print(f"✅ Длина окна ({win_len * DT_ETALON:.1f} мс) не превышает допустимую.")
+else:
+    print("\nДанные куба не найдены – проверка совместимости пропущена.")
+
+# ---------- Единый расчёт и нормализация эталонов (амплитуда + огибающая) ----------
+amp_etalons = np.zeros((len(raw_traces), win_len), dtype=np.float64)
+for i, (t_raw, amp_raw) in enumerate(raw_traces):
+    # Интерполяция строго на физическую временную сетку time_etalon с шагом DT_ETALON
+    amp_etalons[i] = np.interp(time_etalon, t_raw, amp_raw)
+
+# Векторная Z-нормализация амплитуд и огибающей Гильберта по всем трассам сразу
+amp_etalons = (amp_etalons - amp_etalons.mean(axis=1, keepdims=True)) / (amp_etalons.std(axis=1, keepdims=True) + 1e-12)
+
+amp_etalons_env = np.abs(hilbert(amp_etalons, axis=1))
+amp_etalons_env = (amp_etalons_env - amp_etalons_env.mean(axis=1, keepdims=True)) / (amp_etalons_env.std(axis=1, keepdims=True) + 1e-12)
+
+print(f"\n✅ Подготовлено эталонов: {len(raw_traces)}, длина окна {win_len} отсчётов ({(win_len-1)*DT_ETALON:.1f} мс), шаг {DT_ETALON} мс")
+
+
+
+# ---
+# # 4. Кластеризация эталонных трасс по сходству:
+
+# **Режимы выбора эталонов:**
+# - `all` — использовать все эталоны
+# - `1-5 10 15` — выбрать конкретные номера или диапазоны из отсортированного списка
+# - `new` — изменить временной интервал и пересчитать эталоны заново
+# 
+# **Основные шаги:**
+# 
+# 1. Строит матрицу корреляции между всеми эталонными трассами
+# 2. Выполняет иерархическую кластеризацию и отображает дендрограмму
+# 3. Показывает все эталоны, отсортированные по сходству (похожие рядом)
+# 4. Предлагает выбрать эталоны, исключая дубликаты и выбросы
+# 5. При выборе `new` — возврат к выбору временного интервала с пересчётом эталонов
+# 
+# **Результат:** отфильтрованный набор эталонных трасс для повышения качества классификации куба.
+
+# In[27]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+get_ipython().run_line_magic('matplotlib', 'inline')
+plt.close('all')
+
+def build_etalon_matrices(traces, t_s, t_e, dt, max_len=None):
+    """Векторная подготовка амплитуд и огибающих эталонов для заданного интервала."""
+    t_grid = np.arange(t_s, t_e + dt, dt)
+    w_len = len(t_grid)
+    if max_len is not None and w_len > max_len:
+        w_len = max_len
+        t_grid = np.linspace(t_s, t_e, w_len)
+
+    amps = np.zeros((len(traces), w_len), dtype=np.float64)
+    for i, (t_raw, amp_raw) in enumerate(traces):
+        a_sel = amp_raw[(t_raw >= t_s) & (t_raw <= t_e)]
+        amps[i] = resample(a_sel, num=w_len)
+
+    amps = (amps - amps.mean(axis=1, keepdims=True)) / (amps.std(axis=1, keepdims=True) + 1e-12)
+    envs = np.abs(hilbert(amps, axis=1))
+    envs = (envs - envs.mean(axis=1, keepdims=True)) / (envs.std(axis=1, keepdims=True) + 1e-12)
+    return t_grid, w_len, amps, envs
+
+# ---------- КЛАСТЕРИЗАЦИЯ ЭТАЛОНОВ И ВЫБОР ПОЛЬЗОВАТЕЛЯ ----------
+while True:
+    n_et = len(amp_etalons)
+    if n_et == 0:
+        raise ValueError("Список эталонов пуст! Проверьте выбранный временной интервал.")
+    if n_et < 2:
+        print("⚠️ Для кластеризации нужно минимум 2 эталона. Используется единственный доступный эталон.")
+        break
+        
+    corr_matrix = np.nan_to_num(np.corrcoef(amp_etalons))
+    dist_matrix = np.clip(1.0 - corr_matrix, 0.0, 2.0)
+    np.fill_diagonal(dist_matrix, 0.0)
+    
+    Z = linkage(squareform(dist_matrix, checks=False), method='average')
+    order = leaves_list(Z)
+
+    # Дендрограмма
+    plt.figure(figsize=(max(10, min(n_et * 0.2, 24)), 5))
+    dendrogram(Z, labels=[str(i + 1) for i in range(n_et)], leaf_rotation=90, leaf_font_size=7)
+    plt.title('Иерархическая кластеризация эталонных трасс')
+    plt.xlabel('Номер эталона')
+    plt.ylabel('Расстояние (1 - корреляция)')
+    plt.tight_layout()
+    plt.show()
+
+    # Сетка отсортированных трасс
+    n_cols = 8 if n_et > 50 else 5
+    n_rows = int(np.ceil(n_et / n_cols))
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(n_cols * 2.0, n_rows * 2.2))
+    axes = np.atleast_1d(axes).flatten()
+
+    for idx_sorted, orig_idx in enumerate(order):
+        ax = axes[idx_sorted]
+        y_vals = amp_etalons[orig_idx]
+        
+        ax.axvline(0, color='gray', linestyle='--', linewidth=0.6, alpha=0.7)
+        ax.plot(y_vals, time_etalon, color='black', linewidth=0.9)
+        ax.fill_betweenx(time_etalon, 0, y_vals, where=(y_vals >= 0), color='royalblue', alpha=0.35, interpolate=True)
+        ax.fill_betweenx(time_etalon, 0, y_vals, where=(y_vals < 0), color='crimson', alpha=0.25, interpolate=True)
+        
+        ax.set_xlim(-3, 3)  # Фиксируем единый масштаб X (Z-нормализованные амплитуды в пределах ±3σ)
+        ax.invert_yaxis()
+        ax.set_title(f'№{idx_sorted + 1} (исх. {orig_idx + 1})', fontsize=8)
+        ax.set_xticks([])
+        ax.set_yticks([])
+    for ax in axes[n_et:]:
+        ax.axis('off')
+
+    fig.suptitle('Эталонные трассы, отсортированные по сходству', fontsize=13, y=0.995)
+    plt.tight_layout()
+    plt.show()
+
+    # Выбор подмножества пользователем
+    print(f"\nОтсортированные эталоны пронумерованы от 1 до {n_et}.")
+    user_input = input(
+        "Введите номера (напр. '1-5 8 12-20'), 'all' для всех или 'new' для смены интервала: "
+    ).strip().lower()
+
+    if user_input == 'new':
+        t_start, t_end = request_interval(safe_start, safe_end)
+        t_start = float(np.clip(t_start, t_min_global, t_max_global))
+        t_end = float(np.clip(t_end, t_min_global, t_max_global))
+        if t_start >= t_end:
+            print("❌ Начало интервала должно быть меньше конца. Попробуйте снова.")
+            continue
+        
+        max_len_limit = max_win_len if 'max_win_len' in globals() else None
+        time_etalon, win_len, amp_etalons, amp_etalons_env = build_etalon_matrices(
+            raw_traces, t_start, t_end, DT_ETALON, max_len=max_len_limit
+        )
+        print(f"✅ Эталоны пересчитаны ({t_start:.1f}–{t_end:.1f} мс): {len(amp_etalons)} трасс, окно {win_len} отсч.")
+        continue
+
+    if user_input == 'all':
+        selected_sorted = list(range(1, n_et + 1))
+    else:
+        selected_sorted = set()
+        for part in re.findall(r'\d+-\d+|\d+', user_input):
+            if '-' in part:
+                a, b = map(int, part.split('-'))
+                if a <= b:
+                    selected_sorted.update(range(a, b + 1))
+            else:
+                selected_sorted.add(int(part))
+        selected_sorted = sorted(selected_sorted)
+
+        if not selected_sorted or selected_sorted[0] < 1 or selected_sorted[-1] > n_et:
+            print(f"⚠️ Введите корректные номера от 1 до {n_et}.")
+            continue
+
+    selected_orig = [order[i - 1] for i in selected_sorted]
+    amp_etalons = amp_etalons[selected_orig]
+    amp_etalons_env = amp_etalons_env[selected_orig]
+    print(f"✅ Выбрано {len(selected_orig)} эталонов (исходные номера: {[o + 1 for o in selected_orig]}).")
+    break
+
+print(f"Финальное число эталонов: {len(amp_etalons)}, длина окна {win_len} отсчётов, шаг {DT_ETALON} мс")
+
+
+# ---
+# # 5. Кластеризация и классификация эталонных трасс на сейсмическом кубе:
+
+# **Режим работы (интерактивный ввод параметров пользователем):**
+# 
+# 1. **Выбор типа анализа:** введите `1` (кластеризация без учителя) или `2` (бинарная классификация с учителем).
+# 2. **Если выбрана кластеризация (`1`):**
+#    - **Алгоритм (`1`–`6`):** `1` (K-Means), `2` (MiniBatch K-Means), `3` (DBSCAN), `4` (Agglomerative), `5` (GMM), `6` (Ensemble — жёсткое голосование 4 алгоритмов).
+#    - **Пространство признаков:** введите `corr` (только корреляции с эталонами), `raw` (сырые амплитуды окна) или `combined` (комбинация амплитуд и корреляций).
+#    - **Критерий выбора эталонного кластера:** введите `mean` (по умолчанию; устойчивая комбинация среднего и 90-го перцентиля корреляции) или `max` (по максимальной корреляции).
+#    - **Настройка кластеров:**
+#      - Для методов `1`, `2`, `4`, `5`, `6`: введите `auto` (автоподбор оптимального числа $k$ от 2 до указанного максимума, по умолчанию `15`) или `manual` (ручной ввод числа кластеров, по умолчанию `5`).
+#      - Для `DBSCAN` (`3`): введите радиус окрестности `eps` (по умолчанию `0.5`) и минимальное число точек `min_samples` (по умолчанию `5`).
+# 3. **Если выбрана классификация (`2`):**
+#    - **Алгоритм (`1`–`5`):** `1` (Logistic Regression), `2` (Random Forest), `3` (Gradient Boosting), `4` (SVM), `5` (Ensemble — мягкое голосование LR, RF и GB).
+#    - **Порог корреляции (`CORR_THRESHOLD`):** введите число от `0.05` до `0.99` (по умолчанию `0.75`) для автоматической разметки целевого класса.
+#    - **Кросс-валидация:** введите `yes` (по умолчанию; 5-фолдовая групповая валидация по трассам) или `no` (разделение 80/20 по трассам).
+# 4. **Расширенная аналитика (`RUN_ANALYTICS`):** введите `yes` (или `да`, `1`) для построения таблиц сравнения алгоритмов и графиков центроидов/важности признаков, либо `no` (по умолчанию) для пропуска.
+# 
+# **Основные шаги:**
+# 1. Загружает сейсмический куб (из памяти или SEG-Y файла), при необходимости выполняет векторизованную линейную передискретизацию под шаг эталона (`DT_ETALON`) и интерполирует поверхности кровли/подошвы (`.irap`) на координаты трасс.
+# 2. Вычисляет z-нормализованные трассы и мгновенные амплитуды (огибающие через преобразование Гильберта), после чего извлекает все скользящие окна длиной `win_len` в целевом интервале.
+# 3. Рассчитывает матрицы кросс-корреляции Пирсона каждого окна со всеми заданными эталонами по форме сигнала и по огибающей.
+# 4. В зависимости от выбранного режима:
+#    - **Кластеризация:** масштабирует выбранное пространство признаков (`corr`, `raw` или `combined`), при размерности > 30 для `raw`/`combined` применяет `PCA` (до 20 компонент), обучает модель и определяет **эталонный кластер** (исключая шумовой кластер `-1` в DBSCAN) по заданному критерию `target_criterion`:
+#      - при `mean` для каждого кластера вычисляется взвешенная оценка $0.7 \cdot \text{mean}(\text{corr}) + 0.3 \cdot P_{90}(\text{corr})$ — комбинация средней корреляции и 90-го перцентиля, что защищает выбор от попадания в фоновый кластер из-за единичных случайных выбросов;
+#      - при `max` выбирается кластер, содержащий окно с абсолютным максимумом корреляции $\max(\text{corr})$.
+#      Далее целевой кластер дополнительно фильтруется по 10-му перцентилю корреляции огибающих (если после фильтрации остаётся ≥ 2% от всех окон).
+#    - **Классификация:** формирует разметку `y_true` по порогу максимальной корреляции (`CORR_THRESHOLD`), обучает модель **исключительно по форме нормализованной волны и огибающей** (`[all_windows_sig, all_windows_env]`, без утечки корреляций в признаки) с 5-фолдовой стратифицированной кросс-валидацией по целым трассам (`StratifiedGroupKFold`) и выводит метрики качества (`Accuracy`, `Precision`, `Recall`, `F1`, `ROC-AUC`).
+# 5. Восстанавливает выходной куб, сохраняя максимальное значение корреляции или вероятности при перекрытии скользящих окон (`np.maximum.at`), и экспортирует результат в формат SEG-Y.
+# 6. Строит базовые гистограммы распределения отклика модели, корреляции по амплитудам и корреляции огибающих.
+# 7. **Расширенная аналитика (опционально, `RUN_ANALYTICS`):**
+#    - *Для кластеризации:* выводит детальную статистику по каждому кластеру, таблицу сравнения алгоритмов (`Silhouette`, `Calinski-Harabasz`, `Davies-Bouldin`, доля и корреляция эталонного кластера) и график средних волновых форм сейсмических фаций в виде трасс центроидов.
+#    - *Для классификации:* выполняет сравнительный бенчмарк моделей на строгой групповой валидации по трассам и строит график важности временных отсчётов окна (вклад формы волны против огибающей).
+# 
+# **Результат:**
+# - `final_{method}_cube.sgy` (для кластеризации) или `final_classification_{method}_cube.sgy` (для классификации) — итоговый сейсмический куб с сохранением геометрии (`INLINE_3D`, `CROSSLINE_3D`, `CDP_X`, `CDP_Y`).
+# - Статистические отчёты и диагностические графики в ноутбуке.
+# 
+
+# In[32]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+get_ipython().run_line_magic('matplotlib', 'inline')
+plt.close('all')
+CUBE_PATH = SGY_PATH
+
+import warnings
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+
+
+# ----------------------- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ -----------------------
+def export_cube_to_segy(cube_2d, output_path, template_path, inlines, crosslines, trac_x, trac_y, dt_ms, start_time_ms):
+    """Экспорт куба в SEG-Y"""
+    n_traces, n_samples = cube_2d.shape
+    with segyio.open(template_path, "r", ignore_geometry=True) as src:
+        text_header = src.text[0]
+        fmt = src.format
+    spec = segyio.spec()
+    spec.format = fmt
+    spec.sorting = segyio.TraceSortingFormat.INLINE_SORTING
+    spec.ilines = np.unique(inlines)
+    spec.xlines = np.unique(crosslines)
+    spec.samples = np.arange(n_samples)
+    with segyio.create(output_path, spec) as dst:
+        dst.text[0] = text_header
+        dst.bin[segyio.BinField.Interval] = int(dt_ms * 1000)
+        dst.bin[segyio.BinField.TraceFlag] = 0
+        trace_map = {(int(il), int(xl)): idx for idx, (il, xl) in enumerate(zip(inlines, crosslines))}
+        for trace_index, (il, xl) in enumerate(product(spec.ilines, spec.xlines)):
+            idx = trace_map.get((int(il), int(xl)))
+            header = {
+                segyio.TraceField.INLINE_3D: int(il),
+                segyio.TraceField.CROSSLINE_3D: int(xl),
+                segyio.TraceField.TRACE_SAMPLE_COUNT: n_samples,
+                segyio.TraceField.DelayRecordingTime: int(start_time_ms),
+            }
+            if idx is not None:
+                header[segyio.TraceField.CDP_X] = int(round(trac_x[idx]))
+                header[segyio.TraceField.CDP_Y] = int(round(trac_y[idx]))
+                data = cube_2d[idx].astype(np.float32)
+            else:
+                data = np.zeros(n_samples, dtype=np.float32)
+            dst.header[trace_index] = header
+            dst.trace[trace_index] = data
+    print(f"Куб экспортирован в {output_path}")
+
+def evaluate_model(y_true, y_pred, y_prob=None):
+    """Оценка качества модели (совместимо со старыми и новыми версиями sklearn)."""
+    import warnings
+    from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
+    from sklearn.exceptions import UndefinedMetricWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=UndefinedMetricWarning)
+        try:
+            prec = precision_score(y_true, y_pred, zero_division=0)
+            rec = recall_score(y_true, y_pred, zero_division=0)
+            f1 = f1_score(y_true, y_pred, zero_division=0)
+        except TypeError:
+            prec = precision_score(y_true, y_pred)
+            rec = recall_score(y_true, y_pred)
+            f1 = f1_score(y_true, y_pred)
+
+    metrics = {
+        'accuracy': accuracy_score(y_true, y_pred),
+        'precision': prec,
+        'recall': rec,
+        'f1': f1
+    }
+
+    if y_prob is not None:
+        try:
+            metrics['auc'] = roc_auc_score(y_true, y_prob)
+        except Exception:
+            metrics['auc'] = None
+
+    return metrics
+
+
+# ---------- ВЫБОР ТИПА МЕТОДА ----------
+print("="*70)
+print("  ВЫБОР ТИПА МЕТОДА")
+print("="*70)
+print("  1. Кластеризация (без учителя)")
+print("     - K-Means, MiniBatch K-Means, DBSCAN, Agglomerative, Gaussian Mixture, Ensemble")
+print()
+print("  2. Классификация (с учителем)")
+print("     - Logistic Regression, Random Forest, Gradient Boosting, SVM, Ensemble")
+print("="*70)
+
+method_type = input("Выберите тип (1-кластеризация, 2-классификация): ").strip()
+while method_type not in ['1', '2']:
+    print("Неверный ввод. Введите 1 или 2.")
+    method_type = input("Выберите тип (1-кластеризация, 2-классификация): ").strip()
+
+# Инициализация переменных
+N_CLUSTERS = None
+MAX_CLUSTERS = 15
+USE_CV = True
+
+if method_type == '1':
+    # ==================== КЛАСТЕРИЗАЦИЯ ====================
+    print("\n" + "="*70)
+    print("  МЕТОДЫ КЛАСТЕРИЗАЦИИ (БЕЗ УЧИТЕЛЯ)")
+    print("="*70)
+    print("  1. K-Means")
+    print("  2. MiniBatch K-Means (для больших данных)")
+    print("  3. DBSCAN (плотностная кластеризация)")
+    print("  4. Agglomerative (Агломеративная иерархическая)")
+    print("  5. GMM (Gaussian Mixture Model)")
+    print("  6. Ensemble (Ансамбль / голосование)")
+    print("="*70)
+    
+    clustering_map = {
+        '1': 'kmeans',
+        '2': 'minibatch',
+        '3': 'dbscan',
+        '4': 'agglomerative',
+        '5': 'gmm',
+        '6': 'ensemble'
+    }
+    
+    choice = input("Выберите номер метода кластеризации (1-6): ").strip().lower()
+    while choice not in clustering_map and choice not in clustering_map.values():
+        print("Неверный ввод. Введите число от 1 до 6.")
+        choice = input("Выберите номер метода кластеризации (1-6): ").strip().lower()
+        
+    method = clustering_map.get(choice, choice)
+    print(f"Выбран метод: {method.upper()}")
+    
+    # Выбор пространства признаков
+    feature_space = input("\nПространство признаков (corr/raw/combined): ").strip().lower()
+    while feature_space not in ['corr', 'raw', 'combined']:
+        print("Неверный ввод. Введите 'corr', 'raw' или 'combined'.")
+        feature_space = input("Пространство признаков (corr/raw/combined): ").strip().lower()
+
+    # Критерий выбора эталонного кластера
+    target_criterion = input("\nКритерий выбора эталонного кластера (mean/max, по умолчанию mean): ").strip().lower()
+    if target_criterion not in ['mean', 'max']:
+        target_criterion = 'mean'
+    
+    # Выбор количества кластеров (для методов, которым это нужно)
+    if method in ['kmeans', 'minibatch', 'agglomerative', 'gmm', 'ensemble']:
+        cluster_mode = input("\nСпособ выбора числа кластеров (auto/manual): ").strip().lower()
+        while cluster_mode not in ['auto', 'manual']:
+            print("Неверный ввод. Введите 'auto' или 'manual'.")
+            cluster_mode = input("Способ выбора числа кластеров (auto/manual): ").strip().lower()
+        
+        if cluster_mode == 'manual':
+            n_clusters_str = input("Введите количество кластеров (по умолчанию 5): ").strip()
+            N_CLUSTERS = int(n_clusters_str) if n_clusters_str else 5
+            N_CLUSTERS = max(2, N_CLUSTERS)
+            print(f"Будет использовано {N_CLUSTERS} кластеров (ручной выбор).")
+        else:
+            max_clusters_str = input("Введите максимальное количество кластеров для перебора (по умолчанию 15): ").strip()
+            MAX_CLUSTERS = int(max_clusters_str) if max_clusters_str else 15
+            MAX_CLUSTERS = max(3, MAX_CLUSTERS)
+            print(f"Будет выполнен автоматический подбор от 2 до {MAX_CLUSTERS} кластеров.")
+            N_CLUSTERS = None
+    elif method == 'dbscan':
+        # Для DBSCAN нужны другие параметры
+        eps_str = input("\nВведите eps (радиус окрестности, по умолчанию 0.5): ").strip()
+        EPS = float(eps_str) if eps_str else 0.5
+        
+        min_samples_str = input("Введите min_samples (мин. точек в окрестности, по умолчанию 5): ").strip()
+        MIN_SAMPLES = int(min_samples_str) if min_samples_str else 5
+
+else:
+    # ==================== КЛАССИФИКАЦИЯ ====================
+    print("\n" + "="*70)
+    print("  МЕТОДЫ КЛАССИФИКАЦИИ (С УЧИТЕЛЕМ)")
+    print("="*70)
+    print("  1. Логистическая регрессия (Logistic Regression)")
+    print("  2. Случайный лес (Random Forest)")
+    print("  3. Градиентный бустинг (Gradient Boosting)")
+    print("  4. Метод опорных векторов (SVM)")
+    print("  5. Ансамбль (голосование нескольких моделей)")
+    print("="*70)
+    
+    classification_map = {
+        '1': 'logistic',
+        '2': 'rf',
+        '3': 'gb',
+        '4': 'svm',
+        '5': 'ensemble'
+    }
+    
+    choice = input("Выберите номер метода классификации (1-5): ").strip().lower()
+    while choice not in classification_map and choice not in classification_map.values():
+        print("Неверный ввод. Введите число от 1 до 5.")
+        choice = input("Выберите номер метода классификации (1-5): ").strip().lower()
+        
+    method = classification_map.get(choice, choice)
+    print(f"Выбран метод: {method.upper()}")
+
+    thresh_str = input("\nВведите порог корреляции для разметки целевого класса (от 0.1 до 0.99, по умолчанию 0.75): ").strip().replace(',', '.')
+    try:
+        CORR_THRESHOLD = float(thresh_str) if thresh_str else 0.75
+        CORR_THRESHOLD = float(np.clip(CORR_THRESHOLD, 0.05, 0.99))
+    except ValueError:
+        print("Некорректное число, установлено значение по умолчанию: 0.75")
+        CORR_THRESHOLD = 0.75
+    print(f"Установлен порог разметки CORR_THRESHOLD = {CORR_THRESHOLD:.2f}")
+
+    cv_str = input("\nИспользовать кросс-валидацию? (yes/no, по умолчанию yes): ").strip().lower()
+    USE_CV = cv_str not in ['no', 'n']
+
+
+run_analytics_str = input("\nВыполнить сравнительный анализ центроидов и детальную статистику моделей? (yes/no, по умолчанию no): ").strip().lower()
+RUN_ANALYTICS = run_analytics_str in ['yes', 'y', 'да', 'д', '1']
+    
+# ---------- ЧТЕНИЕ КУБА ----------
+if all(v in globals() and globals()[v] is not None for v in ('data_cube', 'inlines', 'crosslines', 'trac_x', 'trac_y', 'dt_ms_cube', 'start_time_ms')):
+    dt_ms = dt_ms_cube
+    n_traces, ns = data_cube.shape
+    print(f"\n✅ Используется куб из памяти: {n_traces} трасс, {ns} отсчётов, шаг {dt_ms:.2f} мс")
+else:
+    with segyio.open(CUBE_PATH, "r", ignore_geometry=True) as f:
+        n_traces = f.tracecount
+        ns = f.samples.size
+        dt_ms = f.bin[segyio.BinField.Interval] / 1000.0
+        inlines = f.attributes(segyio.TraceField.INLINE_3D)[:]
+        crosslines = f.attributes(segyio.TraceField.CROSSLINE_3D)[:]
+        try:
+            start_time_ms = f.header[0][segyio.TraceField.DelayRecordingTime]
+        except:
+            start_time_ms = 0
+        print(f"\nЗадержка записи (start time): {start_time_ms} мс")
+        try:
+            trac_x = f.attributes(segyio.TraceField.CDP_X)[:]
+            trac_y = f.attributes(segyio.TraceField.CDP_Y)[:]
+        except KeyError:
+            try:
+                trac_x = f.attributes(segyio.TraceField.SourceX)[:]
+                trac_y = f.attributes(segyio.TraceField.SourceY)[:]
+            except KeyError:
+                raise KeyError("Не найдены координаты трасс (CDP_X/CDP_Y или SourceX/SourceY)")
+    
+        data_cube = np.zeros((n_traces, ns), dtype=np.float32)
+        for i in tqdm(range(n_traces), desc="Чтение куба"):
+            data_cube[i] = f.trace[i]
+
+print(f"Куб: {n_traces} трасс, {ns} отсчётов, шаг {dt_ms:.2f} мс")
+print(f"Временной диапазон куба: {start_time_ms:.1f} – {start_time_ms + (ns-1)*dt_ms:.1f} мс")
+
+# ---------- ПЕРЕДИСКРЕТИЗАЦИЯ ----------
+NEED_RESAMPLE = (abs(dt_ms - DT_ETALON) > 1e-6)
+if NEED_RESAMPLE:
+    print(f"Передискретизация куба с шага {dt_ms} мс на шаг {DT_ETALON} мс...")
+    t_old = start_time_ms + np.arange(ns) * dt_ms
+    t_new = np.arange(start_time_ms, start_time_ms + ns * dt_ms, DT_ETALON)
+    ns_new = len(t_new)
+    
+    interpolator = interp1d(t_old, data_cube, kind='linear', axis=1, bounds_error=False, fill_value=0.0)
+    data_cube = interpolator(t_new).astype(np.float32)
+    
+    dt_ms = DT_ETALON
+    ns = ns_new
+    print(f"Новый куб: {ns} отсчётов, шаг {dt_ms:.2f} мс")
+
+if win_len >= ns:
+    raise ValueError(f"Длина эталона ({win_len} отч.) должна быть короче трассы ({ns} отч.)!")
+
+# ---------- ПОВЕРХНОСТИ IRAP ----------
+print("Загрузка Irap поверхностей...")
+TOP_IRAP = TOP_IRAP_PATH if 'TOP_IRAP_PATH' in globals() else "top_.irap"
+BOT_IRAP = BOT_IRAP_PATH if 'BOT_IRAP_PATH' in globals() else "bot_.irap"
+top_raw = np.loadtxt(TOP_IRAP)
+bot_raw = np.loadtxt(BOT_IRAP)
+
+top_x, top_y, top_z_raw = top_raw[:, 0], top_raw[:, 1], top_raw[:, 2]
+bot_x, bot_y, bot_z_raw = bot_raw[:, 0], bot_raw[:, 1], bot_raw[:, 2]
+
+z_max = max(top_z_raw.max(), bot_z_raw.max())
+if z_max < 10:
+    print("Время в Irap в секундах. Переводим в мс.")
+    top_t = top_z_raw * 1000.0
+    bot_t = bot_z_raw * 1000.0
+elif z_max < 500 and ns > 500:
+    print("Предупреждение: Z в Irap похожи на номера сэмплов. Пересчитываем в мс.")
+    top_t = start_time_ms + top_z_raw * dt_ms
+    bot_t = start_time_ms + bot_z_raw * dt_ms
+else:
+    print("Время в Irap, предположительно, в мс.")
+    top_t = top_z_raw
+    bot_t = bot_z_raw
+
+print("Интерполяция кровли/подошвы на трассы...")
+top_on_traces = griddata((top_x, top_y), top_t, (trac_x, trac_y), method='linear', fill_value=np.nan)
+bot_on_traces = griddata((bot_x, bot_y), bot_t, (trac_x, trac_y), method='linear', fill_value=np.nan)
+top_on_traces = np.where(np.isnan(top_on_traces), np.nanmean(top_on_traces), top_on_traces)
+bot_on_traces = np.where(np.isnan(bot_on_traces), np.nanmean(bot_on_traces), bot_on_traces)
+
+# Исправление инвертированных трасс
+diff = bot_on_traces - top_on_traces
+mask_inverted = diff < 0
+if np.any(mask_inverted):
+    top_on_traces[mask_inverted], bot_on_traces[mask_inverted] = \
+        bot_on_traces[mask_inverted].copy(), top_on_traces[mask_inverted].copy()
+    diff = bot_on_traces - top_on_traces
+
+print("\n=== ДИАГНОСТИКА ПОВЕРХНОСТЕЙ ===")
+print(f"top_on_traces: min={np.nanmin(top_on_traces):.1f}, max={np.nanmax(top_on_traces):.1f}")
+print(f"bot_on_traces: min={np.nanmin(bot_on_traces):.1f}, max={np.nanmax(bot_on_traces):.1f}")
+print(f"Длительность интервала: min={np.nanmin(diff):.1f}, max={np.nanmax(diff):.1f}, mean={np.nanmean(diff):.1f} мс")
+
+# Индексы по времени
+time_axis_samples = start_time_ms + np.arange(ns) * dt_ms
+top_idx = np.clip(np.searchsorted(time_axis_samples, top_on_traces, side='left'), 0, ns-1)
+bot_idx = np.clip(np.searchsorted(time_axis_samples, bot_on_traces, side='right') - 1, 0, ns-1)
+
+start_min = top_idx
+start_max = bot_idx - win_len + 1
+valid_trace_mask = (start_max >= start_min)
+print(f"\nТрасс с хотя бы одним допустимым окном: {valid_trace_mask.sum()} из {n_traces} ({valid_trace_mask.sum()/n_traces*100:.1f}%)")
+
+if valid_trace_mask.sum() == 0:
+    raise RuntimeError("Ни одна трасса куба не содержит ни одного окна заданной длины.")
+
+# ---------- НОРМАЛИЗАЦИЯ И ОГИБАЮЩАЯ ----------
+data_norm = (data_cube - data_cube.mean(axis=1, keepdims=True)) / (data_cube.std(axis=1, keepdims=True) + 1e-12)
+data_env = np.abs(hilbert(data_cube, axis=1))
+data_env_norm = (data_env - data_env.mean(axis=1, keepdims=True)) / (data_env.std(axis=1, keepdims=True) + 1e-12)
+
+# ---------- СБОР ВСЕХ ОКОН ----------
+print("Сбор окон в один массив...")
+trace_ids = []
+start_samples = []
+for i in range(n_traces):
+    if not valid_trace_mask[i]:
+        continue
+    t0 = top_idx[i]
+    t1 = bot_idx[i]
+    L = t1 - t0 + 1
+    if L < win_len:
+        continue
+    starts = np.arange(t0, t0 + L - win_len + 1)
+    trace_ids.extend([i] * len(starts))
+    start_samples.extend(starts)
+
+trace_ids = np.array(trace_ids, dtype=np.int32)
+start_samples = np.array(start_samples, dtype=np.int32)
+total_windows = len(trace_ids)
+print(f"Всего окон: {total_windows}")
+
+if total_windows == 0:
+    raise RuntimeError("Не удалось извлечь ни одного окна из куба.")
+
+win_offsets = np.arange(win_len, dtype=np.int32)[None, :]
+sample_grid = start_samples[:, None] + win_offsets
+row_grid = trace_ids[:, None]
+
+all_windows_raw = data_cube[row_grid, sample_grid].astype(np.float32)
+all_windows_sig = data_norm[row_grid, sample_grid].astype(np.float32)
+all_windows_env = data_env_norm[row_grid, sample_grid].astype(np.float32)
+
+# ---------- КОРРЕЛЯЦИЯ ПИРСОНА (МУЛЬТИ-ЭТАЛОН) ----------
+n_et = len(amp_etalons)
+etalon_len = len(amp_etalons[0])
+if all_windows_sig.shape[1] != etalon_len:
+    print(f"⚠️ Длина окон ({all_windows_sig.shape[1]}) != длине эталонов ({etalon_len}).")
+    if all_windows_sig.shape[1] > etalon_len:
+        all_windows_sig = all_windows_sig[:, :etalon_len]
+        all_windows_env = all_windows_env[:, :etalon_len]
+        all_windows_raw = all_windows_raw[:, :etalon_len]
+    else:
+        amp_etalons = [e[:all_windows_sig.shape[1]] for e in amp_etalons]
+        amp_etalons_env = [e[:all_windows_sig.shape[1]] for e in amp_etalons_env]
+    print(f"   Исправлено: окна {all_windows_sig.shape[1]}, эталоны {len(amp_etalons[0])}")
+
+print(f"Вычисление корреляции Пирсона с {n_et} эталонами...")
+amp_etalons_arr = np.asarray(amp_etalons, dtype=np.float32)
+amp_etalons_env_arr = np.asarray(amp_etalons_env, dtype=np.float32)
+
+ref_norms = np.sum(amp_etalons_arr ** 2, axis=1, keepdims=True).T
+energy_windows = np.sum(all_windows_sig ** 2, axis=1, keepdims=True)
+corr_matrix = (all_windows_sig @ amp_etalons_arr.T) / np.sqrt(energy_windows * ref_norms + 1e-12)
+corr_all = np.max(corr_matrix, axis=1)
+
+# Корреляция огибающих
+print("Вычисление корреляции огибающих...")
+env_norms = np.sum(amp_etalons_env_arr ** 2, axis=1, keepdims=True).T
+energy_env = np.sum(all_windows_env ** 2, axis=1, keepdims=True)
+env_corr_matrix = (all_windows_env @ amp_etalons_env_arr.T) / np.sqrt(energy_env * env_norms + 1e-12)
+env_corr_all = np.max(env_corr_matrix, axis=1)
+
+# --- АВТОМАТИЧЕСКАЯ РАЗМЕТКА ДЛЯ КЛАССИФИКАЦИИ ---
+if method_type == '2':
+    print("\nГенерация целевой переменной y_true по пороговому значению корреляции...")
+    
+    # Если максимальная корреляция окна с эталонами выше порога -> класс 1, иначе -> класс 0
+    y_true = (corr_all >= CORR_THRESHOLD).astype(np.int32)
+    
+    n_pos = np.sum(y_true == 1)
+    print(f"Разметка завершена. Целевой класс (1): {n_pos} окон ({n_pos/len(y_true)*100:.2f}%), Фон (0): {len(y_true)-n_pos} окон.")
+    
+    if n_pos == 0:
+        print("⚠️ ВНИМАНИЕ: Ни одно окно не превысило порог! Попробуйте снизить CORR_THRESHOLD (например, до 0.5).")
+    elif n_pos == len(y_true):
+        print("⚠️ ВНИМАНИЕ: Все окна превысили порог! Попробуйте повысить CORR_THRESHOLD (например, до 0.8).")
+# ------------------------------------------------
+
+
+# ---------- ВЕТВЛЕНИЕ ПО ТИПУ МЕТОДА ----------
+corr_len = ns - win_len + 1
+
+if method_type == '1':
+    # ==================== КЛАСТЕРИЗАЦИЯ ====================
+    # Формирование признаков
+    if feature_space == 'corr':
+        X = np.hstack([corr_matrix, env_corr_matrix])
+    elif feature_space == 'raw':
+        X = all_windows_raw
+    else:  # combined
+        X = np.hstack([all_windows_raw, corr_matrix, env_corr_matrix])
+
+    # Масштабирование (с приведением к float64 для GMM)
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X).astype(np.float64)
+
+    # Выбор и обучение модели кластеризации
+
+    # Снижаем размерность для ускорения, если выбраны сырые амплитуды и признаков много
+    if feature_space in ['raw', 'combined'] and X_scaled.shape[1] > 30:
+        print(f"Снижение размерности (PCA) с {X_scaled.shape[1]} до 20 компонент для ускорения...")
+        pca = PCA(n_components=20, random_state=42)
+        X_work = pca.fit_transform(X_scaled).astype(np.float32)
+    else:
+        X_work = X_scaled.astype(np.float32)
+
+    if method in ['kmeans', 'minibatch', 'agglomerative', 'gmm']:
+        max_sample_limit = 8000 if method == 'agglomerative' else 25000
+        
+        if cluster_mode == 'auto' and N_CLUSTERS is None:
+            n_samples = min(max_sample_limit, total_windows)
+            rng = np.random.RandomState(seed=42) 
+            idx_sample = rng.choice(total_windows, size=n_samples, replace=False)
+            X_sample = X_work[idx_sample]
+            
+            K_min = max(2, min(3, total_windows // 1000))
+            K_max = min(MAX_CLUSTERS, n_samples - 1)
+            if K_max < K_min:
+                K_max = K_min + 2
+            
+            print(f"\nПеребор k от {K_min} до {K_max} (на выборке {n_samples} окон)...")
+            print(f"{'k':<6} {'Silhouette':<12} {'Calinski-H.':<12}")
+            print("-" * 42)
+            
+            sil_scores, cal_scores = [], []
+            
+            # Для Agglomerative строим дерево слияний 
+            if method == 'agglomerative':
+                from scipy.cluster.hierarchy import linkage, fcluster
+                Z = linkage(X_sample, method='ward')
+            
+            for k in range(K_min, K_max + 1):
+                try:
+                    if method == 'agglomerative':
+                        labels = fcluster(Z, t=k, criterion='maxclust') - 1
+                    elif method == 'kmeans':
+                        labels = KMeans(n_clusters=k, random_state=42, n_init=3, algorithm='elkan').fit_predict(X_sample)
+                    elif method == 'minibatch':
+                        labels = MiniBatchKMeans(n_clusters=k, random_state=42, batch_size=4096, n_init=3).fit_predict(X_sample)
+                    else: 
+                        labels = GaussianMixture(n_components=k, random_state=42, reg_covar=1e-5, covariance_type='diag').fit_predict(X_sample)
+                    
+                    if len(np.unique(labels)) > 1:
+
+                        sil = silhouette_score(X_sample, labels, sample_size=min(5000, n_samples), random_state=42)
+                        cal = calinski_harabasz_score(X_sample, labels)
+                    else:
+                        sil, cal = -1, 0
+                except Exception as e:
+                    print(f"  ⚠️ k={k}: ошибка ({str(e)[:40]}...)")
+                    sil, cal = -1, 0
+                
+                sil_scores.append(sil)
+                cal_scores.append(cal)
+                print(f"{k:<6} {sil:<12.4f} {cal:<12.1f}")
+            
+            sil_arr, cal_arr = np.array(sil_scores), np.array(cal_scores)
+            sil_norm = (sil_arr - sil_arr.min()) / (sil_arr.max() - sil_arr.min() + 1e-10)
+            cal_norm = (cal_arr - cal_arr.min()) / (cal_arr.max() - cal_arr.min() + 1e-10)
+            N_CLUSTERS = K_min + np.argmax(0.5 * sil_norm + 0.5 * cal_norm)
+            print(f"\nОптимальное число кластеров: {N_CLUSTERS}")
+        
+        # Финальное обучение
+        print(f"\nФинальная кластеризация ({method}) с k={N_CLUSTERS}...")
+        try:
+            if method == 'agglomerative':
+                # Обучаем на подвыборке (до 10 000 окон) и распространяем на весь куб через центроиды
+                n_fit = min(10000, total_windows)
+                if total_windows > n_fit:
+                    print(f"  Обучение иерархии на подвыборке {n_fit} окон и проекция на весь куб...")
+                    rng = np.random.RandomState(seed=42)
+                    idx_fit = rng.choice(total_windows, size=n_fit, replace=False)
+                    X_fit = X_work[idx_fit]
+                    sub_labels = AgglomerativeClustering(n_clusters=N_CLUSTERS).fit_predict(X_fit)
+                    
+                    nc = NearestCentroid()
+                    nc.fit(X_fit, sub_labels)
+                    labels_all = nc.predict(X_work)
+                else:
+                    labels_all = AgglomerativeClustering(n_clusters=N_CLUSTERS).fit_predict(X_work)
+            elif method == 'kmeans':
+                labels_all = KMeans(n_clusters=N_CLUSTERS, random_state=42, n_init=10, algorithm='elkan').fit_predict(X_work)
+            elif method == 'minibatch':
+                labels_all = MiniBatchKMeans(n_clusters=N_CLUSTERS, random_state=42, batch_size=4096, n_init=5).fit_predict(X_work)
+            else:  # gmm
+                labels_all = GaussianMixture(n_components=N_CLUSTERS, random_state=42, reg_covar=1e-5, covariance_type='diag').fit_predict(X_work)
+        except Exception as e:
+            print(f"  ⚠️ Ошибка {method}: {e}. Переключение на KMeans...")
+            labels_all = KMeans(n_clusters=N_CLUSTERS, random_state=42, n_init=10, algorithm='elkan').fit_predict(X_work)
+        
+    elif method == 'dbscan':
+        print(f"\nКластеризация DBSCAN с eps={EPS}, min_samples={MIN_SAMPLES}...")
+        model = DBSCAN(eps=EPS, min_samples=MIN_SAMPLES)
+        labels_all = model.fit_predict(X_scaled)
+        
+        n_clusters = len(np.unique(labels_all[labels_all >= 0]))
+        n_noise = np.sum(labels_all == -1)
+        print(f"Найдено кластеров: {n_clusters}, шумовых точек: {n_noise} ({n_noise/total_windows*100:.1f}%)")
+        
+        if n_clusters == 0:
+            raise ValueError("DBSCAN не нашёл кластеры. Попробуйте уменьшить eps или min_samples.")
+        
+        N_CLUSTERS = n_clusters
+
+    elif method == 'ensemble':
+        # ==================== АНСАМБЛЬ КЛАСТЕРИЗАЦИИ ====================
+        if cluster_mode == 'auto' and N_CLUSTERS is None:
+            n_samples = min(25_000, total_windows)
+            rng = np.random.RandomState(seed=42) 
+
+            idx_sample = rng.choice(total_windows, size=n_samples, replace=False)
+            X_sample = X_scaled[idx_sample]
+            
+            K_min = max(2, min(3, total_windows // 1000))
+            K_max = min(MAX_CLUSTERS, n_samples - 1)
+            if K_max < K_min:
+                K_max = K_min + 2
+            
+            print(f"\nПодбор k для ансамбля от {K_min} до {K_max}...")
+            print(f"{'k':<6} {'Silhouette':<12} {'Calinski-H.':<12}")
+            print("-" * 42)
+            
+            sil_scores = []
+            cal_scores = []
+            for k in range(K_min, K_max + 1):
+                km = KMeans(n_clusters=k, random_state=42, n_init=5, algorithm='elkan')
+                labels = km.fit_predict(X_sample)
+                if len(np.unique(labels)) > 1:
+                    sil = silhouette_score(X_sample, labels)
+                    cal = calinski_harabasz_score(X_sample, labels)
+                else:
+                    sil, cal = -1, 0
+                sil_scores.append(sil)
+                cal_scores.append(cal)
+                print(f"{k:<6} {sil:<12.4f} {cal:<12.1f}")
+            
+            sil_arr = np.array(sil_scores)
+            cal_arr = np.array(cal_scores)
+            sil_norm = (sil_arr - sil_arr.min()) / (sil_arr.max() - sil_arr.min() + 1e-10)
+            cal_norm = (cal_arr - cal_arr.min()) / (cal_arr.max() - cal_arr.min() + 1e-10)
+            combined_metric = 0.5 * sil_norm + 0.5 * cal_norm
+            best_idx = np.argmax(combined_metric)
+            N_CLUSTERS = K_min + best_idx
+            print(f"\nОптимальное число кластеров: {N_CLUSTERS}")
+        
+        print(f"\nЗапуск базовых алгоритмов для ансамбля с k={N_CLUSTERS}...")
+
+
+        n_ens = min(20000, total_windows)
+        if total_windows > n_ens:
+            rng = np.random.RandomState(seed=42)
+            idx_ens = rng.choice(total_windows, size=n_ens, replace=False)
+            X_ens = X_work[idx_ens]
+        else:
+            X_ens = X_work
+
+        base_models = [
+            ('KMeans', KMeans(n_clusters=N_CLUSTERS, random_state=42, n_init=10, algorithm='elkan')),
+            ('MiniBatchKMeans', MiniBatchKMeans(n_clusters=N_CLUSTERS, random_state=42, batch_size=4096, n_init=5)),
+            ('GMM', GaussianMixture(n_components=N_CLUSTERS, random_state=42, reg_covar=1e-5, covariance_type='diag')),
+            ('Agglomerative', AgglomerativeClustering(n_clusters=N_CLUSTERS))
+        ]
+        
+        labels_base = []
+        model_names = []
+        agg_max_samples = 10000  # Безопасный лимит для Agglomerative
+
+        for name, model in base_models:
+            print(f"  Обучение {name}...")
+            try:
+                if name == 'Agglomerative' and len(X_ens) > agg_max_samples:
+                    # Обучаем иерархию на 10 000 окон и распространяем на всю выборку X_ens
+                    rng_agg = np.random.RandomState(seed=42)
+                    idx_agg = rng_agg.choice(len(X_ens), size=agg_max_samples, replace=False)
+                    sub_labels = model.fit_predict(X_ens[idx_agg])
+                    
+                    knn_agg = KNeighborsClassifier(n_neighbors=5, weights='distance', n_jobs=-1)
+                    knn_agg.fit(X_ens[idx_agg], sub_labels)
+                    labels = knn_agg.predict(X_ens)
+                else:
+                    labels = model.fit_predict(X_ens)
+                
+                labels_base.append(labels)
+                model_names.append(name)
+            except Exception as e:
+                print(f"    ⚠️ {name} не удался: {str(e)[:60]}...")
+
+        
+        if len(labels_base) < 2:
+            raise ValueError("Слишком мало моделей для ансамбля.")
+        
+        def align_labels(labels, ref_labels, n_clusters):
+            cost = np.zeros((n_clusters, n_clusters))
+            for i in range(n_clusters):
+                for j in range(n_clusters):
+                    cost[i, j] = -np.sum((labels == i) & (ref_labels == j))
+            row_ind, col_ind = linear_sum_assignment(cost)
+            mapping = {old: new for old, new in zip(row_ind, col_ind)}
+            aligned = np.array([mapping[l] for l in labels])
+            return aligned
+        
+        ref_labels = labels_base[0]
+        aligned_labels = [ref_labels]
+        for i in range(1, len(labels_base)):
+            aligned = align_labels(labels_base[i], ref_labels, N_CLUSTERS)
+            aligned_labels.append(aligned)
+        
+        print("\nГолосование...")
+        votes = np.zeros((len(X_ens), N_CLUSTERS))
+        for labels in aligned_labels:
+            for cl in range(N_CLUSTERS):
+                votes[:, cl] += (labels == cl)
+        ensemble_labels_ens = np.argmax(votes, axis=1)
+
+        if total_windows > 20000:
+            print("Перенос разметки ансамбля на весь куб...")
+            propagator = KNeighborsClassifier(n_neighbors=5, weights='distance', n_jobs=-1)
+            propagator.fit(X_ens, ensemble_labels_ens)
+            labels_all = propagator.predict(X_scaled)
+        else:
+            labels_all = ensemble_labels_ens
+        
+        print(f"Ансамбль завершён. Итоговое число кластеров: {N_CLUSTERS}")
+        
+    # Определение эталонного кластера
+    unique_clusters = np.unique(labels_all[labels_all >= 0])
+    cluster_scores = []
+    for cl in unique_clusters:
+        mask = (labels_all == cl)
+        if np.sum(mask) > 0:
+            if target_criterion == 'max':
+                score = np.max(corr_all[mask])
+            else:
+                # Устойчивый критерий: среднее + 90-й перцентиль (защищает от единичных выбросов)
+                score = 0.7 * np.mean(corr_all[mask]) + 0.3 * np.percentile(corr_all[mask], 90)
+            cluster_scores.append(score)
+        else:
+            cluster_scores.append(-1)
+    
+    best_cluster = unique_clusters[np.argmax(cluster_scores)]
+    print(f"Эталонный кластер (критерий '{target_criterion}'): {best_cluster}, "
+          f"средняя корр.: {np.mean(corr_all[labels_all == best_cluster]):.4f}, "
+          f"макс. корр.: {np.max(corr_all[labels_all == best_cluster]):.4f}")
+    
+    # Маска качества
+    cluster_mask = labels_all == best_cluster
+    env_threshold = np.percentile(env_corr_all[cluster_mask], 10) if np.sum(cluster_mask) > 0 else -1
+    quality_mask = cluster_mask & (env_corr_all > env_threshold)
+
+    quality_ratio = np.mean(quality_mask) if total_windows > 0 else 0
+    if quality_ratio < 0.02:
+        print("Предупреждение: маска огибающей дала <2% данных. Использую только кластер.")
+        quality_mask = cluster_mask
+
+    # Финальный куб
+    #final_cube_raw = np.zeros((n_traces, corr_len), dtype=np.float32)
+    #good_trace = trace_ids[quality_mask]
+    #good_start = start_samples[quality_mask]
+    #good_corr = corr_all[quality_mask]
+    #np.maximum.at(final_cube_raw, (good_trace, good_start), good_corr)
+
+    # Финальный куб (сохраняем значения корреляции по всем валидным окнам для плавного градиента)
+    final_cube_raw = np.zeros((n_traces, corr_len), dtype=np.float32)
+    np.maximum.at(final_cube_raw, (trace_ids, start_samples), corr_all)
+
+    # Отдельный куб только для эталонного кластера (если нужен для экспорта в SEG-Y)
+    target_only_cube = np.zeros((n_traces, corr_len), dtype=np.float32)
+    np.maximum.at(target_only_cube, (trace_ids[quality_mask], start_samples[quality_mask]), corr_all[quality_mask])
+
+    print("\n" + "="*60)
+    print(f"СТАТИСТИКА ФИНАЛЬНОГО КУБА ({method.upper()})")
+    print("="*60)
+    print(f"Число кластеров: {N_CLUSTERS if N_CLUSTERS else 'авто'}")
+    print(f"Доля окон в эталонном кластере: {np.mean(cluster_mask)*100:.2f}%")
+    print(f"Доля окон в итоговой маске: {np.mean(quality_mask)*100:.2f}%")
+    print(f"Максимум корреляции: {final_cube_raw.max():.4f}")
+    
+    out_file_path = os.path.join(OUTPUT_DIR, f"final_{method}_cube.sgy")
+    export_cube_to_segy(final_cube_raw, out_file_path, CUBE_PATH,
+                        inlines, crosslines, trac_x, trac_y, dt_ms, start_time_ms)
+    cube_for_visual = final_cube_raw
+
+    # =========================================================================
+    # ДЕТАЛЬНАЯ СТАТИСТИКА И СРАВНИТЕЛЬНЫЙ АНАЛИЗ КЛАСТЕРИЗАЦИИ
+    # =========================================================================
+    if RUN_ANALYTICS:
+        print("\n" + "="*80)
+        print(f"  ДЕТАЛЬНАЯ СТАТИСТИКА ПО КЛАСТЕРАМ ({method.upper()})")
+        print("="*80)
+        print(f"{'Кластер':<10} {'Окон (шт.)':<12} {'Доля (%)':<10} {'Макс. корр.':<13} {'Сред. корр.':<13} {'Сред. огиб.':<12}")
+        print("-" * 80)
+
+        for cl in sorted(np.unique(labels_all)):
+            cl_mask = (labels_all == cl)
+            count = np.sum(cl_mask)
+            share = count / total_windows * 100
+            max_c = np.max(corr_all[cl_mask])
+            mean_c = np.mean(corr_all[cl_mask])
+            mean_env = np.mean(env_corr_all[cl_mask])
+            mark = " <-- ЭТАЛОННЫЙ" if cl == best_cluster else (" (шум)" if cl == -1 else "")
+            print(f"{cl:<10} {count:<12} {share:<10.2f} {max_c:<13.4f} {mean_c:<13.4f} {mean_env:<12.4f}{mark}")
+
+        print("\n" + "="*85)
+        print(f"  СРАВНИТЕЛЬНЫЙ АНАЛИЗ МЕТОДОВ КЛАСТЕРИЗАЦИИ (k={N_CLUSTERS}, пространство='{feature_space}')")
+        print("="*85)
+        print(f"{'Метод':<18} {'Silhouette ↑':<14} {'Calinski-H ↑':<14} {'Davies-B ↓':<13} {'Макс.корр':<11} {'Доля эт.(%)':<11}")
+        print("-" * 85)
+
+        # Берем подвыборку до 8000 окон для честного и быстрого сравнения всех алгоритмов
+        n_bench = min(8000, total_windows)
+        rng_b = np.random.RandomState(42)
+        idx_b = rng_b.choice(total_windows, size=n_bench, replace=False)
+        X_b = X_work[idx_b] if 'X_work' in globals() else X_scaled[idx_b]
+        corr_b = corr_all[idx_b]
+
+        bench_models = {
+            'K-Means': KMeans(n_clusters=N_CLUSTERS, random_state=42, n_init=5, algorithm='elkan'),
+            'MiniBatch KMeans': MiniBatchKMeans(n_clusters=N_CLUSTERS, random_state=42, batch_size=4096, n_init=3),
+            'Agglomerative': AgglomerativeClustering(n_clusters=N_CLUSTERS),
+            'GMM': GaussianMixture(n_components=N_CLUSTERS, random_state=42, reg_covar=1e-5, covariance_type='diag')
+        }
+
+        for b_name, b_model in bench_models.items():
+            try:
+                b_labels = b_model.fit_predict(X_b)
+                if len(np.unique(b_labels)) > 1:
+                    sil = silhouette_score(X_b, b_labels, sample_size=min(5000, n_bench), random_state=42)
+                    cal = calinski_harabasz_score(X_b, b_labels)
+                    db = davies_bouldin_score(X_b, b_labels)
+                else:
+                    sil, cal, db = -1.0, 0.0, 99.0
+
+                # Находим эталонный кластер для каждой модели и его долю
+                best_c_val = -1.0
+                best_share = 0.0
+                for cl in np.unique(b_labels):
+                    m = (b_labels == cl)
+                    c_max = np.max(corr_b[m])
+                    if c_max > best_c_val:
+                        best_c_val = c_max
+                        best_share = np.mean(m) * 100
+
+                print(f"{b_name:<18} {sil:<14.4f} {cal:<14.1f} {db:<13.4f} {best_c_val:<11.4f} {best_share:<11.2f}")
+            except Exception as e:
+                print(f"{b_name:<18} Ошибка: {str(e)[:45]}")
+
+        # ---------- ГРАФИК СРЕДНИХ ВОЛНОВЫХ ФОРМ КЛАСТЕРОВ (СЕЙСМИЧЕСКИЕ ФАЦИИ) ----------
+        print("\nПостроение средних волновых форм (сейсмических фаций)...")
+        w_len = all_windows_sig.shape[1]
+        time_window_ms = np.arange(w_len) * dt_ms
+        unique_cls = sorted(np.unique(labels_all))
+
+        plt.figure(figsize=(6, 8))
+        cmap = plt.get_cmap('tab10')
+
+        for idx, cl in enumerate(unique_cls):
+            cl_mask = (labels_all == cl)
+            if np.sum(cl_mask) == 0:
+                continue
+            
+            mean_wave = np.mean(all_windows_sig[cl_mask], axis=0)
+            std_wave = np.std(all_windows_sig[cl_mask], axis=0)
+            share_pct = np.mean(cl_mask) * 100
+
+            if cl == best_cluster:
+                plt.plot(mean_wave, time_window_ms, color='crimson', linewidth=3.0, marker='o',
+                         label=f'Кластер {cl} — ЭТАЛОННЫЙ ({share_pct:.1f}%)', zorder=10)
+                plt.fill_betweenx(time_window_ms, mean_wave - std_wave, mean_wave + std_wave,
+                                  color='crimson', alpha=0.15, zorder=9)
+            elif cl == -1:
+                plt.plot(mean_wave, time_window_ms, color='gray', linestyle=':', linewidth=1.5,
+                         label=f'Шум / выбросы ({share_pct:.1f}%)', alpha=0.7)
+            else:
+                color = cmap(idx % 10)
+                plt.plot(mean_wave, time_window_ms, color=color, linestyle='--', linewidth=1.8,
+                         label=f'Кластер {cl} ({share_pct:.1f}%)', alpha=0.85)
+
+        plt.axvline(0, color='black', linewidth=0.8, alpha=0.5)
+        plt.gca().invert_yaxis()  # Инвертируем ось Y, чтобы время шло сверху вниз (от кровли к подошве)
+        plt.xlabel('Нормализованная амплитуда')
+        plt.ylabel('Время от кровли окна (мс)')
+        plt.title(f'Волновые формы сейсмических фаций\n({method.upper()})')
+        plt.legend(loc='best', fontsize=9)
+        plt.grid(alpha=0.3)
+        plt.tight_layout()
+        plt.show()
+
+
+
+else:
+    # ==================== КЛАССИФИКАЦИЯ ====================
+    from sklearn.model_selection import StratifiedKFold, train_test_split
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier, VotingClassifier
+    from sklearn.svm import SVC
+
+    # Проверка наличия целевой переменной
+    if 'y_true' not in globals() or y_true is None:
+        raise ValueError("Для классификации (с учителем) необходима целевая переменная 'y_true' для всех извлеченных окон!")
+    
+    # Формирование пространства признаков 
+    X = np.hstack([all_windows_sig, all_windows_env])
+    
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    # Инициализация выбранной модели
+    print(f"\nИнициализация модели классификации: {method.upper()}...")
+
+    if method == 'logistic':
+        base_model = LogisticRegression(max_iter=1000, random_state=42, class_weight='balanced', n_jobs=-1)
+    elif method == 'rf':
+        base_model = RandomForestClassifier(n_estimators=100, max_depth=12, random_state=42, class_weight='balanced', n_jobs=-1)
+    elif method == 'gb':
+        base_model = HistGradientBoostingClassifier(max_iter=100, learning_rate=0.1, max_depth=6, random_state=42)
+    elif method == 'svm':
+        base_model = SVC(probability=True, kernel='rbf', class_weight='balanced', cache_size=1000, random_state=42)
+    elif method == 'ensemble':
+        clf1 = LogisticRegression(max_iter=1000, random_state=42, class_weight='balanced', n_jobs=-1)
+        clf2 = RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42, class_weight='balanced', n_jobs=-1)
+        clf3 = HistGradientBoostingClassifier(max_iter=100, random_state=42)
+        base_model = VotingClassifier(
+            estimators=[('lr', clf1), ('rf', clf2), ('gb', clf3)],
+            voting='soft',
+            n_jobs=-1
+        )
+
+    #Обучение и Кросс-валидация с группировкой по трассам (trace_ids)
+    if USE_CV:
+        print("Запуск StratifiedGroupKFold кросс-валидации по трассам (5 фолдов)...")
+        sgkf = StratifiedGroupKFold(n_splits=5)
+        cv_metrics = []
+        
+        for fold, (train_idx, val_idx) in enumerate(sgkf.split(X_scaled, y_true, groups=trace_ids)):
+            X_train, X_val = X_scaled[train_idx], X_scaled[val_idx]
+            y_train, y_val = y_true[train_idx], y_true[val_idx]
+            
+            fold_model = clone(base_model)
+            fold_model.fit(X_train, y_train)
+            
+            y_pred = fold_model.predict(X_val)
+            y_prob = fold_model.predict_proba(X_val)[:, 1]
+            
+            fold_metrics = evaluate_model(y_val, y_pred, y_prob)
+            cv_metrics.append(fold_metrics)
+            
+            auc_val = fold_metrics['auc']
+            auc_str = f"{auc_val:.4f}" if auc_val is not None else "None"
+            print(f"  Фолд {fold+1} — F1: {fold_metrics['f1']:.4f}, Accuracy: {fold_metrics['accuracy']:.4f}, AUC: {auc_str}")
+        
+        print("\n--- СРЕДНИЕ МЕТРИКИ КРОСС-ВАЛИДАЦИИ (ПО ТРАССАМ) ---")
+        for metric_name in ['accuracy', 'precision', 'recall', 'f1', 'auc']:
+            mean_val = np.mean([m[metric_name] for m in cv_metrics if m[metric_name] is not None])
+            print(f"  Mean {metric_name.upper()}: {mean_val:.4f}")
+            
+        print("\nОбучение финальной модели на полном наборе данных...")
+        model = base_model
+        model.fit(X_scaled, y_true)
+        prob_all = model.predict_proba(X_scaled)[:, 1]
+    
+    else:
+        # Разделение 80/20 также по целым трассам
+        print("Разделение данных по трассам на Train/Test (80/20)...")
+        gss = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+        train_idx, test_idx = next(gss.split(X_scaled, y_true, groups=trace_ids))
+        
+        X_train, X_test = X_scaled[train_idx], X_scaled[test_idx]
+        y_train, y_test = y_true[train_idx], y_true[test_idx]
+        
+        model = base_model
+        model.fit(X_train, y_train)
+        
+        y_pred = model.predict(X_test)
+        y_prob = model.predict_proba(X_test)[:, 1]
+        test_metrics = evaluate_model(y_test, y_pred, y_prob)
+        
+        print("\n--- МЕТРИКИ НА ТЕСТОВОЙ ВЫБОРКЕ (ПО ТРАССАМ) ---")
+        for k, v in test_metrics.items():
+            v_str = f"{v:.4f}" if v is not None else "None"
+            print(f"  {k.upper()}: {v_str}")
+            
+        print("\nДообучение модели на всех данных...")
+        model.fit(X_scaled, y_true)
+        prob_all = model.predict_proba(X_scaled)[:, 1]
+
+
+    # Формирование финального куба вероятностей
+    print("\nФормирование результирующего куба вероятностей классификации...")
+    corr_len = ns - win_len + 1
+    final_cube_raw = np.zeros((n_traces, corr_len), dtype=np.float32)
+    
+    # Переносим предсказанные вероятности окон на сетку куба (методом максимума при наложении)
+    np.maximum.at(final_cube_raw, (trace_ids, start_samples), prob_all)
+
+    print("\n" + "="*60)
+    print(f"СТАТИСТИКА ФИНАЛЬНОГО КУБА КЛАССИФИКАЦИИ ({method.upper()})")
+    print("="*60)
+    print(f"Максимальная вероятность в кубе: {final_cube_raw.max():.4f}")
+    print(f"Средняя вероятность (для ненулевых окон): {final_cube_raw[final_cube_raw > 0].mean():.4f}")
+    print(f"Доля окон целевого класса (p > 0.5): {np.mean(prob_all > 0.5)*100:.2f}%")
+    
+    # Экспорт результата
+    out_file_path = os.path.join(OUTPUT_DIR, f"final_classification_{method}_cube.sgy")
+    export_cube_to_segy(final_cube_raw, out_file_path, CUBE_PATH,
+                        inlines, crosslines, trac_x, trac_y, dt_ms, start_time_ms)
+    cube_for_visual = final_cube_raw
+
+    if RUN_ANALYTICS:   
+        # ---------- СРАВНЕНИЕ МОДЕЛЕЙ НА СТРОГОЙ ВАЛИДАЦИИ ----------       
+        print("\n" + "="*75)
+        print("  СРАВНИТЕЛЬНЫЙ АНАЛИЗ МОДЕЛЕЙ (StratifiedGroupKFold по трассам)")
+        print("="*75)
+        
+        models_to_compare = {
+            'Logistic Regression': LogisticRegression(max_iter=1000, random_state=42, class_weight='balanced', n_jobs=-1),
+            'Random Forest': RandomForestClassifier(n_estimators=100, max_depth=12, random_state=42, class_weight='balanced', n_jobs=-1),
+            'Gradient Boosting': HistGradientBoostingClassifier(max_iter=100, learning_rate=0.1, max_depth=6, random_state=42),
+            'Ensemble (Soft Voting)': VotingClassifier(
+                estimators=[
+                    ('lr', LogisticRegression(max_iter=1000, random_state=42, class_weight='balanced', n_jobs=-1)),
+                    ('rf', RandomForestClassifier(n_estimators=100, max_depth=10, random_state=42, class_weight='balanced', n_jobs=-1)),
+                    ('gb', HistGradientBoostingClassifier(max_iter=100, random_state=42))
+                ],
+                voting='soft',
+                n_jobs=-1
+            )
+        }
+        
+        sgkf_bench = StratifiedGroupKFold(n_splits=5)
+        print(f"{'Модель':<24} {'Accuracy':<10} {'Precision':<10} {'Recall':<10} {'F1':<10} {'AUC':<10}")
+        print("-" * 75)
+        
+        for name, clf in models_to_compare.items():
+            fold_res = []
+            for train_idx, val_idx in sgkf_bench.split(X_scaled, y_true, groups=trace_ids):
+                m = clone(clf)
+                m.fit(X_scaled[train_idx], y_true[train_idx])
+                y_p = m.predict(X_scaled[val_idx])
+                y_pr = m.predict_proba(X_scaled[val_idx])[:, 1]
+                fold_res.append(evaluate_model(y_true[val_idx], y_p, y_pr))
+            
+            acc = np.mean([r['accuracy'] for r in fold_res])
+            prec = np.mean([r['precision'] for r in fold_res])
+            rec = np.mean([r['recall'] for r in fold_res])
+            f1 = np.mean([r['f1'] for r in fold_res])
+            auc = np.mean([r['auc'] for r in fold_res if r['auc'] is not None])
+            print(f"{name:<24} {acc:<10.4f} {prec:<10.4f} {rec:<10.4f} {f1:<10.4f} {auc:<10.4f}")
+        
+        # ---------- АНАЛИЗ ВАЖНОСТИ ПРИЗНАКОВ (ФОРМА ВОЛНЫ VS ОГИБАЮЩАЯ) ----------
+        print("\nВычисление важности отсчётов окна (Random Forest)...")
+        rf_imp = RandomForestClassifier(n_estimators=100, max_depth=12, random_state=42, class_weight='balanced', n_jobs=-1)
+        rf_imp.fit(X_scaled, y_true)
+        
+        importances = rf_imp.feature_importances_
+        w_len = all_windows_sig.shape[1]
+        
+        sig_imp = importances[:w_len]
+        env_imp = importances[w_len:2*w_len]
+        
+        total_sig_share = np.sum(sig_imp) * 100
+        total_env_share = np.sum(env_imp) * 100
+        
+        print(f"Суммарный вклад формы волны (амплитуд): {total_sig_share:.1f}%")
+        print(f"Суммарный вклад огибающей (энергии):    {total_env_share:.1f}%")
+        
+        # График важности по отсчётам окна
+        time_window_ms = np.arange(w_len) * dt_ms
+        
+        plt.figure(figsize=(12, 4))
+        plt.plot(time_window_ms, sig_imp, marker='o', label=f'Форма волны ({total_sig_share:.1f}%)', color='royalblue', linewidth=2)
+        plt.plot(time_window_ms, env_imp, marker='s', label=f'Огибающая ({total_env_share:.1f}%)', color='darkorange', linewidth=2)
+        plt.xlabel('Время от кровли окна (мс)')
+        plt.ylabel('Важность признака (Gini Importance)')
+        plt.title('Какие отсчёты сейсмического окна определяют целевую фацию')
+        plt.legend()
+        plt.grid(alpha=0.3)
+        plt.tight_layout()
+        plt.show()
+
+
+# ---------- ВИЗУАЛИЗАЦИЯ ----------
+plt.figure(figsize=(14, 5))
+
+plt.subplot(1, 3, 1)
+if method_type == '1':
+    vals = cube_for_visual[cube_for_visual > 0]
+    title = f'Распределение отклика ({method.upper()})'
+else:
+    vals = cube_for_visual.flatten()
+    vals = vals[vals > 0]
+    title = f'Распределение вероятностей ({method.upper()})'
+
+if len(vals) > 0:
+    plt.hist(vals, bins=80, density=True, alpha=0.7, color='darkgreen', edgecolor='black')
+else:
+    plt.text(0.5, 0.5, 'Нет положительных значений', ha='center', va='center')
+plt.xlabel('Значение')
+plt.ylabel('Плотность')
+plt.title(title)
+plt.grid(alpha=0.3)
+
+plt.subplot(1, 3, 2)
+plt.hist(corr_all, bins=80, density=True, alpha=0.7, color='blue', edgecolor='black')
+plt.xlabel('Корреляция')
+plt.ylabel('Плотность')
+plt.title('Распределение корреляций')
+plt.grid(alpha=0.3)
+
+plt.subplot(1, 3, 3)
+plt.hist(env_corr_all, bins=80, density=True, alpha=0.7, color='red', edgecolor='black')
+plt.xlabel('Корреляция огибающих')
+plt.ylabel('Плотность')
+plt.title('Распределение корреляций огибающих')
+plt.grid(alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+
+
+# ---
+# # 6. Визуализация 3D куба распеределения вероятностей:
+
+# **Основные шаги:**
+# 
+# 1. Строит 3D-куб корреляций/вероятностей и куб классов из 2D-массивов
+# 2. Обрезает куб по минимальной кровле и максимальной подошве (буфер 10 мс) для уменьшения объёма данных
+# 3. Для кластеризации определяет максимальную корреляцию каждого кластера по исходным данным (`corr_all`) — кластеры с отрицательной корреляцией окрашиваются в серый, с положительной — по шкале от синего к красному
+# 4. Создаёт 3D-сцену с:
+#    - Изоповерхностями классов, окрашенными по шкале синий (LOW) → красный (HIGH)
+#    - Полупрозрачными изоповерхностями промежуточных уровней
+#    - Поверхностями кровли и подошвы (серые сетки с каркасом)
+#    - Временными метками и подписями осей
+# 5. Добавляет легенду классов (с указанием max/mean корреляции и доли окон) и цветовую шкалу слева
+# 6. Сохраняет обрезанный куб в SEG-Y с корректным временем начала
+# 
+# **Цветовая схема:** синий → голубой → зелёный → жёлтый → оранжевый → красный
+# 
+# **Результат:**
+# - Интерактивное 3D-окно Mayavi с визуализацией
+# - `{method}_cube_trimmed.sgy` — обрезанный куб для загрузки в Petrel
+
+# In[34]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+get_ipython().run_line_magic('matplotlib', 'qt')
+plt.close('all') 
+
+# ========== Векторная сборка 3D-сетки (Crossline, Inline, Time) ==========
+il_uniq = np.unique(inlines)
+xl_uniq = np.unique(crosslines)
+n_il, n_xl = len(il_uniq), len(xl_uniq)
+
+il_idx_arr = np.searchsorted(il_uniq, inlines)
+xl_idx_arr = np.searchsorted(xl_uniq, crosslines)
+
+top_surf = np.full((n_xl, n_il), np.nan, dtype=np.float32)
+bot_surf = np.full((n_xl, n_il), np.nan, dtype=np.float32)
+top_surf[xl_idx_arr, il_idx_arr] = top_on_traces
+bot_surf[xl_idx_arr, il_idx_arr] = bot_on_traces
+
+top_surf = np.where(np.isnan(top_surf), np.nanmean(top_surf), top_surf)
+bot_surf = np.where(np.isnan(bot_surf), np.nanmean(bot_surf), bot_surf)
+
+def build_3d_cube(data2d, fill_val=0):
+    shape = (n_xl, n_il) + data2d.shape[1:]
+    cube_3d = np.full(shape, fill_val, dtype=data2d.dtype)
+    cube_3d[xl_idx_arr, il_idx_arr] = data2d
+    return cube_3d
+
+is_clustering = (method_type == '1')
+if 'final_cube_raw' not in globals():
+    raise NameError("Массив 'final_cube_raw' не найден. Запустите сначала ячейку обучения!")
+
+visual_3d = build_3d_cube(final_cube_raw, fill_val=0.0)
+if USE_MEDIAN_FILTER:
+    print("Применение медианного фильтра 3x3x3 к кубу отклика...")
+    from scipy.ndimage import median_filter
+    visual_3d = np.clip(median_filter(visual_3d, size=(3, 3, 3)), 0, None)
+
+# ========== Формирование куба дискретных классов ==========
+if is_clustering:
+    labels_cube = np.full((n_traces, corr_len), -1, dtype=np.int32)
+    labels_cube[trace_ids, start_samples] = labels_all
+
+    unique_clusters = np.unique(labels_all[labels_all >= 0])
+    if len(unique_clusters) == 0:
+        raise ValueError("Не найдено ни одного кластера!")
+
+    cluster_stats = []
+    for cl in unique_clusters:
+        mask = (labels_all == cl)
+        c_max = float(np.max(corr_all[mask])) if np.any(mask) else 0.0
+        c_mean = float(np.mean(corr_all[mask])) if np.any(mask) else 0.0
+        cnt = int(np.sum(mask))
+        cluster_stats.append({'old_label': cl, 'max_val': c_max, 'mean_val': c_mean, 'pct': cnt / total_windows * 100})
+
+    cluster_stats.sort(key=lambda x: x['mean_val'], reverse=True)
+    n_classes = len(cluster_stats)
+
+    class_cube = np.full((n_traces, corr_len), n_classes, dtype=np.int32)
+    for new_idx, info in enumerate(cluster_stats):
+        class_cube[labels_cube == info['old_label']] = new_idx
+
+    class_names = [f"Кластер {i['old_label']} (среднее={i['mean_val']:.3f}, макс.={i['max_val']:.3f}, {i['pct']:.1f}%)" for i in cluster_stats] + ['Нет данных']
+    class_scale_values = [i['mean_val'] for i in cluster_stats] + [0.0]
+    class_3d = build_3d_cube(class_cube, fill_val=n_classes)
+
+else:
+    prob_threshold = 0.5
+    prob_cube = np.zeros((n_traces, corr_len), dtype=np.float32)
+    np.maximum.at(prob_cube, (trace_ids, start_samples), prob_all)
+
+    n_classes = 2
+    class_cube = np.full((n_traces, corr_len), n_classes, dtype=np.int32)
+    valid_p = prob_cube > 0
+    class_cube[valid_p] = (prob_cube[valid_p] > prob_threshold).astype(np.int32)
+
+    class_names = ['Фон', 'Целевой объект', 'Нет данных']
+    class_3d = build_3d_cube(class_cube, fill_val=n_classes)
+    class_scale_values = [float(visual_3d[(class_3d == ci) & (visual_3d > 0)].mean()) if np.any((class_3d == ci) & (visual_3d > 0)) 
+                          else 0.0 for ci in range(n_classes)] + [0.0]
+
+time_axis = start_time_ms + np.arange(corr_len) * dt_ms
+
+# ========== Обрезка кубов по кровле и подошве ==========
+buffer_ms = 10.0
+time_min = max(time_axis[0], np.nanmin(top_surf) - buffer_ms)
+time_max = min(time_axis[-1], np.nanmax(bot_surf) + buffer_ms)
+
+idx_start = np.searchsorted(time_axis, time_min)
+idx_end = np.searchsorted(time_axis, time_max)
+
+visual_3d = visual_3d[:, :, idx_start:idx_end]
+class_3d = class_3d[:, :, idx_start:idx_end]
+time_axis = time_axis[idx_start:idx_end]
+
+top_surf = np.clip(top_surf, time_min, time_max)
+bot_surf = np.clip(bot_surf, time_min, time_max)
+print(f"Форма обрезанного куба: {visual_3d.shape} | Диапазон: {time_axis[0]:.1f}–{time_axis[-1]:.1f} мс")
+
+# ========== Визуализация 3D-сцены (НЕПРЕРЫВНЫЙ ГРАДИЕНТ) ==========
+x_shift = xl_uniq.astype(np.float32) - xl_uniq.min()
+y_shift = il_uniq.astype(np.float32) - il_uniq.min()
+z_shift = time_axis.astype(np.float32) - time_axis.min()
+Xm_shift, Ym_shift = np.meshgrid(x_shift, y_shift, indexing='ij')
+
+custom_colors = [(0, 0, 1), (0, 1, 1), (0, 1, 0), (1, 1, 0), (1, 0.5, 0), (1, 0, 0)]
+custom_cmap = LinearSegmentedColormap.from_list('custom_rainbow', custom_colors, N=256)
+
+# Шкала от 0 до 1 (или до максимума в кубе)
+max_val = float(np.nanmax(visual_3d)) if np.nanmax(visual_3d) > 0 else 1.0
+norm_grad = plt.Normalize(vmin=0.0, vmax=max_val)
+
+fig = plt.figure(figsize=(10, 7))
+ax = fig.add_subplot(111, projection='3d')
+
+ax.plot_surface(Xm_shift, Ym_shift, top_surf - time_axis.min(), color='red', alpha=0.12)
+ax.plot_surface(Xm_shift, Ym_shift, bot_surf - time_axis.min(), color='blue', alpha=0.12)
+
+step = 2
+sub_class = class_3d[::step, ::step, ::step]
+sub_vis = visual_3d[::step, ::step, ::step]
+IX, IY, IZ = np.meshgrid(np.arange(0, class_3d.shape[0], step),
+                         np.arange(0, class_3d.shape[1], step),
+                         np.arange(0, class_3d.shape[2], step), indexing='ij')
+
+# Берем все валидные точки (где есть данные в class_3d и отклик > 0)
+valid_mask = (sub_class < n_classes) & (sub_vis > 0)
+
+sc = ax.scatter(
+    x_shift[IX[valid_mask]],
+    y_shift[IY[valid_mask]],
+    z_shift[IZ[valid_mask]],
+    c=sub_vis[valid_mask],
+    cmap=custom_cmap,
+    norm=norm_grad,
+    alpha=0.65,
+    s=14,
+    edgecolors='none'
+)
+
+ax.set(xlabel='Кросслайн (Относительный)', ylabel='Инлайн (Относительный)', zlabel='Время (мс, Относительный)')
+ax.set_zlim(z_shift.max(), z_shift.min())
+
+legend_handles = [
+    mpatches.Patch(color='red', alpha=0.25, label='Кровля пласта'),
+    mpatches.Patch(color='blue', alpha=0.25, label='Подошва пласта'),
+]
+ax.legend(handles=legend_handles, loc='upper right', bbox_to_anchor=(1.18, 1))
+
+cbar = fig.colorbar(sc, ax=ax, shrink=0.55, aspect=15, pad=0.08)
+cbar.set_label('Непрерывная корреляция / Вероятность')
+plt.title(f"3D куб (непрерывный градиент: {'Кластеризация' if is_clustering else 'Классификация'})")
+plt.tight_layout()
+plt.show()
+
+
+# ========== Сохранение обрезанного куба в SEG-Y ==========
+def save_cube_as_segy(cube_3d, filename, il_u, xl_u, dt_ms_val, start_t, description=""):
+    n_xl_s, n_il_s, n_samp = cube_3d.shape
+    spec = segyio.spec()
+    spec.sorting = 2
+    spec.format = 1
+    spec.samples = range(n_samp)
+    spec.ilines = il_u.astype(np.int32)
+    spec.xlines = xl_u.astype(np.int32)
+
+    # Карта координат CDP_X, CDP_Y из исходного куба
+    coord_map = {(int(il), int(xl)): (int(round(x)), int(round(y)))
+                 for il, xl, x, y in zip(inlines, crosslines, trac_x, trac_y)}
+
+    with segyio.create(filename, spec) as f:
+        f.bin[segyio.BinField.Interval] = int(dt_ms_val * 1000)
+        for il_idx, il in enumerate(il_u):
+            for xl_idx, xl in enumerate(xl_u):
+                t_idx = il_idx * n_xl_s + xl_idx
+                f.trace[t_idx] = cube_3d[xl_idx, il_idx, :].astype(np.float32)
+                hdr = {
+                    segyio.TraceField.INLINE_3D: int(il),
+                    segyio.TraceField.CROSSLINE_3D: int(xl),
+                    segyio.TraceField.TRACE_SAMPLE_COUNT: n_samp,
+                    segyio.TraceField.DelayRecordingTime: int(round(start_t)),
+                }
+                if (int(il), int(xl)) in coord_map:
+                    hdr[segyio.TraceField.CDP_X], hdr[segyio.TraceField.CDP_Y] = coord_map[(int(il), int(xl))]
+                f.header[t_idx] = hdr
+        if description:
+            try:
+                f.text[0] = description
+            except Exception:
+                pass
+
+    print(f"✅ {filename} сохранён | Диапазон: {start_t:.1f}–{start_t + (n_samp-1)*dt_ms_val:.1f} мс, шаг: {dt_ms_val:.2f} мс")
+
+out_file_path = os.path.join(OUTPUT_DIR, f"{method}_cube_trimmed.sgy")
+save_cube_as_segy(visual_3d, out_file_path, il_uniq, xl_uniq, dt_ms, time_axis[0],
+                  f"{method.upper()} cube. Range: {time_axis[0]:.1f}-{time_axis[-1]:.1f} ms")
+
+
+# ---
+# # 7. Визуализация 2D карты распределения вероятностей:
+
+# **Основные шаги:**
+# 
+# 1. Извлекает из обрезанного 3D-куба значения вероятности и классов:
+#    - На кровле (один сэмпл)
+#    - В интервале между кровлей и подошвой (максимум вероятности и доминирующий класс)
+# 2. Строит комбинированные карты с двумя слоями:
+#    - Фон — вероятность (цветовая шкала: синий → красный)
+#    - Поверх — классы с цветами из 3D-визуализации вероятностного куба
+# 3. Добавляет цветовую шкалу вероятности с подписями HIGH/LOW
+# 4. Добавляет легенду классов с цветными квадратами
+
+# In[35]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+get_ipython().run_line_magic('matplotlib', 'qt')
+plt.close('all') 
+
+from matplotlib.lines import Line2D
+
+t_min, t_max = float(time_axis[0]), float(time_axis[-1])
+max_thick = float(np.ceil(np.nanmax(bot_surf - top_surf)))
+extent = [xl_uniq.min(), xl_uniq.max(), il_uniq.min(), il_uniq.max()]
+
+# Координатная сетка для изолиний кровли и подошвы
+#  (X = Кросслайн, Y = Инлайн)
+XL_grid, IL_grid = np.meshgrid(xl_uniq, il_uniq, indexing='xy')
+
+cmap_with_nodata = custom_cmap.copy()
+cmap_with_nodata.set_bad(color='#EAEAEA')  # Серый цвет для зон вне целевого интервала (NaN)
+
+vmax_grad = float(np.nanmax(visual_3d)) if np.nanmax(visual_3d) > 0 else 1.0
+norm_grad = plt.Normalize(vmin=0.0, vmax=vmax_grad)
+#from matplotlib.colors import PowerNorm
+#norm_grad = PowerNorm(gamma=0.5, vmin=0.0, vmax=vmax_grad)
+
+
+def get_prob_slice(mode, val):
+    n_xl_s, n_il_s, n_samp = visual_3d.shape
+    if mode == 'horizon':
+        slice_times = np.clip(top_surf + val, t_min, t_max)
+        exact_idx = np.clip((slice_times - t_min) / dt_ms, 0.0, n_samp - 1.0)
+        idx_low = np.floor(exact_idx).astype(int)
+        idx_high = np.minimum(idx_low + 1, n_samp - 1)
+        alpha = (exact_idx - idx_low).astype(np.float32)
+
+        ix_grid, iy_grid = np.meshgrid(
+            np.arange(n_xl_s), np.arange(n_il_s), indexing='ij'
+        )
+        val_slice = (
+            (1.0 - alpha) * visual_3d[ix_grid, iy_grid, idx_low] +
+            alpha * visual_3d[ix_grid, iy_grid, idx_high]
+        ).astype(np.float32)
+
+        nearest_idx = np.clip(np.round(exact_idx).astype(int), 0, n_samp - 1)
+        cls_slice = class_3d[ix_grid, iy_grid, nearest_idx]
+
+        # Считаем реальный диапазон времени среза по валидным точкам карты
+        valid_times = slice_times[cls_slice < n_classes]
+        if valid_times.size > 0:
+            t_range_str = f"[{np.min(valid_times):.1f} – {np.max(valid_times):.1f} мс]"
+        else:
+            t_range_str = f"[{np.min(slice_times):.1f} – {np.max(slice_times):.1f} мс]"
+
+        sign_str = "+" if val >= 0 else "-"
+        title = f'Непрерывный срез отклика: Кровля {sign_str} {abs(val):.1f} мс {t_range_str}'
+
+    else:
+        exact_idx = np.clip((val - t_min) / dt_ms, 0.0, n_samp - 1.0)
+        idx_low = int(np.floor(exact_idx))
+        idx_high = min(idx_low + 1, n_samp - 1)
+        alpha = float(exact_idx - idx_low)
+
+        val_slice = (
+            (1.0 - alpha) * visual_3d[:, :, idx_low] +
+            alpha * visual_3d[:, :, idx_high]
+        ).astype(np.float32)
+
+        nearest_idx = int(np.clip(np.round(exact_idx), 0, n_samp - 1))
+        cls_slice = class_3d[:, :, nearest_idx]
+        title = f'Горизонтальный срез отклика: {val:.1f} мс'
+
+    # Маскируем области без данных (cls_slice >= n_classes -> NaN)
+    mapped_vals = np.where(cls_slice >= n_classes, np.nan, val_slice)
+    return mapped_vals, title
+
+fig, ax = plt.subplots(figsize=(9, 7.5))
+plt.subplots_adjust(bottom=0.22, right=0.84)
+
+init_time = round(((t_min + t_max) / 2.0) * 2.0) / 2.0
+state = {'mode': 'horizon', 'offset': 0.0, 'time': init_time}
+init_slice, init_title = get_prob_slice('horizon', 0.0)
+
+im = ax.imshow(
+    init_slice.T,
+    origin='lower',
+    aspect='auto',
+    extent=extent,
+    cmap=cmap_with_nodata,
+    norm=norm_grad,
+    interpolation='nearest'
+)
+
+# ---------- ИЗОЛИНИИ КРОВЛИ И ПОДОШВЫ (СТРУКТУРНАЯ СЕТКА) ----------
+cs_top = ax.contour(
+    XL_grid, IL_grid, top_surf.T,
+    levels=10, colors='black', linewidths=0.75, alpha=0.55
+)
+ax.clabel(cs_top, inline=True, fontsize=7.5, fmt='%.0f мс')
+
+cs_bot = ax.contour(
+    XL_grid, IL_grid, bot_surf.T,
+    levels=10, colors='white', linestyles='--', linewidths=0.85, alpha=0.7
+)
+
+ax.set(title=init_title, xlabel='Кросслайн', ylabel='Инлайн')
+ax.grid(True, which='both', color='gray', alpha=0.35, linestyle=':', linewidth=0.7)
+ax.minorticks_on()
+
+legend_elements = [
+    mpatches.Patch(color='#EAEAEA', label='Нет данных / вне интервала'),
+    Line2D([0], [0], color='black', lw=0.9, alpha=0.7, label='Изохроны кровли (мс)'),
+    Line2D([0], [0], color='gray', lw=1.0, ls='--', label='Изохроны подошвы (мс)')
+]
+ax.legend(handles=legend_elements, loc='upper right', fontsize=8.5, frameon=True)
+
+cbar = fig.colorbar(im, ax=ax, shrink=0.84, pad=0.03)
+cbar.set_label('Непрерывная корреляция / Вероятность')
+
+ax_radio = plt.axes([0.12, 0.04, 0.22, 0.11], facecolor='#F5F5F5')
+radio = RadioButtons(ax_radio, ('Вдоль кровли', 'По времени'))
+
+ax_slider = plt.axes([0.45, 0.075, 0.40, 0.04])
+slider = Slider(
+    ax_slider, 'Сдвиг (мс)', -8.0, max(8.0, max_thick), valinit=0.0, valstep=0.5
+)
+
+def redraw():
+    val = state['offset'] if state['mode'] == 'horizon' else state['time']
+    s_data, title = get_prob_slice(state['mode'], val)
+    im.set_data(s_data.T)
+    ax.set_title(title)
+    fig.canvas.draw_idle()
+
+def on_slider_change(val):
+    if state['mode'] == 'horizon':
+        state['offset'] = val
+    else:
+        state['time'] = val
+    redraw()
+
+def on_mode_change(label):
+    is_hor = (label == 'Вдоль кровли')
+    state['mode'] = 'horizon' if is_hor else 'time'
+    slider.valstep = 0.5
+
+    slider.eventson = False
+    if is_hor:
+        slider.label.set_text('Сдвиг (мс)')
+        slider.valmin, slider.valmax = -8.0, max(8.0, max_thick)
+        slider.ax.set_xlim(slider.valmin, slider.valmax)
+        slider.set_val(state['offset'])
+    else:
+        slider.label.set_text('Время (мс)')
+        slider.valmin, slider.valmax = t_min, t_max
+        slider.ax.set_xlim(slider.valmin, slider.valmax)
+        slider.set_val(state['time'])
+    slider.eventson = True
+
+    redraw()
+
+slider.on_changed(on_slider_change)
+radio.on_clicked(on_mode_change)
+plt.show()
+print("✅ Непрерывная 2D карта со структурными изолиниями кровли и подошвы построена")
+
+
+# ---
+# # 8. Визуализация 3D куба классов:
+
+# **Основные шаги:**
+# 
+# 1. Строит 3D-куб классов из 2D-массива меток
+# 2. Обрезает куб по минимальной кровле и максимальной подошве (с буфером 10 мс)
+# 3. Генерирует контрастные цвета для каждого класса (без серых и бледных оттенков):
+#    - До 10 классов — предопределённая палитра (красный, синий, зелёный, оранжевый...)
+#    - Более 10 — цвета из HSV с максимальной насыщенностью
+# 4. Создаёт 3D-сцену с:
+#    - Изоповерхностями каждого класса своим цветом
+#    - Разной прозрачностью и бликами для разных методов
+#    - Поверхностями кровли и подошвы (серые сетки)
+#    - Временными метками и подписями осей (уменьшенный шрифт)
+# 5. Добавляет легенду классов с цветными квадратами и тёмной рамкой
+# 6. Сохраняет обрезанный куб классов в SEG-Y с правильным временем начала
+# 
+# **Результат:**
+# - Интерактивное 3D-окно Mayavi с визуализацией классов
+# - `class_cube_kmeans_trimmed.sgy` — обрезанный куб классов для загрузки в Petrel
+
+# In[15]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+get_ipython().run_line_magic('matplotlib', 'qt')
+plt.close('all') 
+
+# ========== Векторная сборка 3D-сетки (Crossline, Inline, Time) ==========
+il_uniq = np.unique(inlines)
+xl_uniq = np.unique(crosslines)
+n_il, n_xl = len(il_uniq), len(xl_uniq)
+
+il_idx_arr = np.searchsorted(il_uniq, inlines)
+xl_idx_arr = np.searchsorted(xl_uniq, crosslines)
+
+top_surf = np.full((n_xl, n_il), np.nan, dtype=np.float32)
+bot_surf = np.full((n_xl, n_il), np.nan, dtype=np.float32)
+top_surf[xl_idx_arr, il_idx_arr] = top_on_traces
+bot_surf[xl_idx_arr, il_idx_arr] = bot_on_traces
+
+top_surf = np.where(np.isnan(top_surf), np.nanmean(top_surf), top_surf)
+bot_surf = np.where(np.isnan(bot_surf), np.nanmean(bot_surf), bot_surf)
+
+def build_3d_cube(data2d, fill_val=0):
+    """Мгновенная векторная упаковка 2D-трасс в 3D-массив (n_xl, n_il, n_samples)."""
+    cube_3d = np.full((n_xl, n_il) + data2d.shape[1:], fill_val, dtype=data2d.dtype)
+    cube_3d[xl_idx_arr, il_idx_arr] = data2d
+    return cube_3d
+
+# ========== Формирование куба дискретных классов ==========
+is_clustering = (method_type == '1')
+
+if is_clustering:
+    labels_cube = np.full((n_traces, corr_len), -1, dtype=np.int32)
+    labels_cube[trace_ids, start_samples] = labels_all
+
+    unique_clusters = np.unique(labels_all[labels_all >= 0])
+    if len(unique_clusters) == 0:
+        raise ValueError("Не найдено ни одного кластера!")
+
+    cluster_stats = []
+    for cl in unique_clusters:
+        mask = (labels_all == cl)
+        c_max = float(np.max(corr_all[mask])) if np.any(mask) else 0.0
+        c_mean = float(np.mean(corr_all[mask])) if np.any(mask) else 0.0
+        cnt = int(np.sum(mask))
+        cluster_stats.append({
+            'old_label': cl,
+            'max_val': c_max,
+            'mean_val': c_mean,
+            'pct': cnt / len(labels_all) * 100
+        })
+
+    # Сортировка по убыванию средней корреляции
+    cluster_stats.sort(key=lambda x: x['mean_val'], reverse=True)
+    n_classes = len(cluster_stats)
+
+    class_cube = np.full((n_traces, corr_len), n_classes, dtype=np.int32)
+    for new_idx, info in enumerate(cluster_stats):
+        class_cube[labels_cube == info['old_label']] = new_idx
+
+    class_names = [
+        f"Кластер {i['old_label']} (ср.={i['mean_val']:.3f}, макс.={i['max_val']:.3f}, {i['pct']:.1f}%)"
+        for i in cluster_stats] + ['Нет данных']
+else:
+    prob_threshold = 0.5
+    prob_source = probabilities_all if 'probabilities_all' in globals() else prob_all
+    prob_cube = np.zeros((n_traces, corr_len), dtype=np.float32)
+    np.maximum.at(prob_cube, (trace_ids, start_samples), prob_source)
+
+    n_classes = 2
+    class_cube = np.full((n_traces, corr_len), n_classes, dtype=np.int32)
+    valid_p = prob_cube > 0
+    class_cube[valid_p] = (prob_cube[valid_p] > prob_threshold).astype(np.int32)
+    class_names = ['Фон (вмещающие породы)', 'Целевой объект (коллектор)', 'Нет данных']
+
+# Контрастная палитра
+palette = plt.get_cmap('tab10' if n_classes <= 10 else 'tab20')
+iso_colors = [palette(i % palette.N) for i in range(n_classes)]
+
+class_3d = build_3d_cube(class_cube, fill_val=n_classes)
+time_axis = start_time_ms + np.arange(corr_len) * dt_ms
+
+# ========== Обрезка куба классов по кровле и подошве ==========
+buffer_ms = 10.0
+time_min = max(time_axis[0], np.nanmin(top_surf) - buffer_ms)
+time_max = min(time_axis[-1], np.nanmax(bot_surf) + buffer_ms)
+
+idx_start = np.searchsorted(time_axis, time_min)
+idx_end = np.searchsorted(time_axis, time_max)
+
+class_3d = class_3d[:, :, idx_start:idx_end]
+time_axis = time_axis[idx_start:idx_end]
+top_surf = np.clip(top_surf, time_min, time_max)
+bot_surf = np.clip(bot_surf, time_min, time_max)
+print(f"Обрезанный куб классов: {class_3d.shape} | Диапазон: {time_axis[0]:.1f}–{time_axis[-1]:.1f} мс")
+
+# ========== 3D-визуализация куба классов ==========
+x_shift = xl_uniq.astype(np.float32) - xl_uniq.min()
+y_shift = il_uniq.astype(np.float32) - il_uniq.min()
+z_shift = time_axis.astype(np.float32) - time_axis.min()
+Xm_shift, Ym_shift = np.meshgrid(x_shift, y_shift, indexing='ij')
+
+fig = plt.figure(figsize=(9, 7))
+ax = fig.add_subplot(111, projection='3d')
+
+ax.plot_surface(
+    Xm_shift, Ym_shift, top_surf - time_axis.min(), color='red', alpha=0.12
+)
+ax.plot_surface(
+    Xm_shift, Ym_shift, bot_surf - time_axis.min(), color='blue', alpha=0.12
+)
+
+step = 2
+sub_class = class_3d[::step, ::step, ::step]
+IX, IY, IZ = np.meshgrid(
+    np.arange(0, class_3d.shape[0], step),
+    np.arange(0, class_3d.shape[1], step),
+    np.arange(0, class_3d.shape[2], step),
+    indexing='ij',
+)
+
+for ci in range(n_classes):
+  mask = sub_class == ci
+  if not np.any(mask):
+    continue
+  ax.scatter(
+      x_shift[IX[mask]],
+      y_shift[IY[mask]],
+      z_shift[IZ[mask]],
+      color=iso_colors[ci],
+      alpha=0.6,
+      s=14,
+      edgecolors='none',
+      label=class_names[ci],
+  )
+
+ax.set(
+    xlabel='Кросслайн (Относительный)',
+    ylabel='Инлайн (Относительный)',
+    zlabel='Время (мс, Относительный)',
+)
+ax.set_zlim(z_shift.max(), z_shift.min())
+ax.view_init(elev=30, azim=-45)
+
+legend_handles = [
+    mpatches.Patch(color='red', alpha=0.25, label='Кровля пласта'),
+    mpatches.Patch(color='blue', alpha=0.25, label='Подошва пласта'),
+]
+sc_handles, _ = ax.get_legend_handles_labels()
+legend_handles.extend(sc_handles)
+
+ax.legend(handles=legend_handles, loc='upper right', bbox_to_anchor=(1.22, 1))
+plt.title(
+    'Визуализация 3D куба кластеров'
+    f" ({'Кластеризация' if is_clustering else 'Классификация'})"
+)
+plt.tight_layout()
+plt.show()
+
+
+# ========== Сохранение дискретного куба классов в SEG-Y ==========
+def save_class_cube_segy(cube_3d, filename, il_u, xl_u, dt_ms_val, start_t, description=""):
+    n_xl_s, n_il_s, n_samp = cube_3d.shape
+    spec = segyio.spec()
+    spec.sorting = 2
+    spec.format = 1
+    spec.samples = range(n_samp)
+    spec.ilines = il_u.astype(np.int32)
+    spec.xlines = xl_u.astype(np.int32)
+
+    coord_map = {(int(il), int(xl)): (int(round(x)), int(round(y)))
+                 for il, xl, x, y in zip(inlines, crosslines, trac_x, trac_y)}
+
+    with segyio.create(filename, spec) as f:
+        f.bin[segyio.BinField.Interval] = int(dt_ms_val * 1000)
+        for il_idx, il in enumerate(il_u):
+            for xl_idx, xl in enumerate(xl_u):
+                t_idx = il_idx * n_xl_s + xl_idx
+                f.trace[t_idx] = cube_3d[xl_idx, il_idx, :].astype(np.float32)
+                hdr = {
+                    segyio.TraceField.INLINE_3D: int(il),
+                    segyio.TraceField.CROSSLINE_3D: int(xl),
+                    segyio.TraceField.TRACE_SAMPLE_COUNT: n_samp,
+                    segyio.TraceField.DelayRecordingTime: int(round(start_t)),
+                }
+                if (int(il), int(xl)) in coord_map:
+                    hdr[segyio.TraceField.CDP_X], hdr[segyio.TraceField.CDP_Y] = coord_map[(int(il), int(xl))]
+                f.header[t_idx] = hdr
+        if description:
+            try:
+                f.text[0] = description
+            except Exception:
+                pass
+
+    size_mb = os.path.getsize(filename) / (1024**2)
+    print(f"✅ Куб классов сохранён: {filename} ({size_mb:.1f} МБ) | Диапазон: {start_t:.1f}–{start_t + (n_samp-1)*dt_ms_val:.1f} мс")
+
+method_tag = method if 'method' in globals() and method else ('kmeans' if is_clustering else 'classification')
+out_class_path = os.path.join(OUTPUT_DIR, f"class_cube_{method_tag}_trimmed.sgy")
+save_class_cube_segy(
+    class_3d, out_class_path, il_uniq, xl_uniq, dt_ms, time_axis[0],
+    f"Class cube ({method_tag.upper()}). Time: {time_axis[0]:.1f}-{time_axis[-1]:.1f} ms"
+)
+
+
+# ---
+# # 9. Визуализация 2D карты классов:
+
+# **Основные шаги:**
+# 
+# 1. Извлекает из куба классов значения на кровле и моду (наиболее частый класс) в интервале
+# 2. Строит карты с контрастными цветами (как в 3D-кубе классов):
+#    - Каждый класс — свой цвет с чёрной рамкой в легенде
+#    - No data — белый прозрачный
+# 3. Выводит статистику распределения классов по площади
+
+# In[36]:
+
+
+# ======================  ЗАПУСК КОДА (Shift + Enter)  ======================
+
+get_ipython().run_line_magic('matplotlib', 'qt')
+plt.close('all')
+
+from matplotlib.lines import Line2D
+
+STEP_MS = 0.5
+t_start_exact = float(time_axis[0])
+t_end_exact = float(time_axis[-1])
+
+# Округлённые границы только для ползунка (Slider)
+t_min = np.floor(t_start_exact / STEP_MS) * STEP_MS
+t_max = np.ceil(t_end_exact / STEP_MS) * STEP_MS
+max_thick = np.ceil(float(np.nanmax(bot_surf - top_surf)) / STEP_MS) * STEP_MS
+extent = [xl_uniq.min(), xl_uniq.max(), il_uniq.min(), il_uniq.max()]
+
+# Координатная сетка для изолиний кровли и подошвы
+XL_grid, IL_grid = np.meshgrid(xl_uniq, il_uniq, indexing='xy')
+
+if 'iso_colors' in globals() and len(iso_colors) >= n_classes:
+    cluster_colors = list(iso_colors[:n_classes])
+else:
+    palette = plt.get_cmap('tab10' if n_classes <= 10 else 'tab20')
+    cluster_colors = [palette(i % palette.N) for i in range(n_classes)]
+
+disc_cmap = mcolors.ListedColormap(
+    cluster_colors + [(0.92, 0.92, 0.92, 1.0)]
+)
+disc_norm = mcolors.BoundaryNorm(np.arange(n_classes + 2) - 0.5, disc_cmap.N)
+
+def get_cluster_slice(mode, val):
+    n_xl_s, n_il_s, n_samp = class_3d.shape
+    if mode == 'horizon':
+        slice_times = np.clip(top_surf + val, t_start_exact, t_end_exact)
+        t_indices = np.clip(
+            np.round((slice_times - t_start_exact) / dt_ms).astype(int), 0, n_samp - 1
+        )
+        ix_grid, iy_grid = np.meshgrid(
+            np.arange(n_xl_s), np.arange(n_il_s), indexing='ij'
+        )
+        s_cls = class_3d[ix_grid, iy_grid, t_indices]
+
+        # Считаем реальный диапазон времени среза по валидным точкам карты
+        valid_times = slice_times[s_cls < n_classes]
+        if valid_times.size > 0:
+            t_range_str = f"[{np.min(valid_times):.1f} – {np.max(valid_times):.1f} мс]"
+        else:
+            t_range_str = f"[{np.min(slice_times):.1f} – {np.max(slice_times):.1f} мс]"
+
+        sign_str = "+" if val >= 0 else "-"
+        title = f'Срез куба кластеров: Кровля {sign_str} {abs(val):.1f} мс {t_range_str}'
+    else:
+        t_idx = int(np.clip(np.round((val - t_start_exact) / dt_ms), 0, n_samp - 1))
+        s_cls = class_3d[:, :, t_idx]
+        title = f'Горизонтальный срез куба кластеров: {val:.1f} мс'
+    return s_cls, title
+
+fig, ax = plt.subplots(figsize=(11.5, 7.5))
+plt.subplots_adjust(bottom=0.22, right=0.58)
+
+init_time = round(((t_min + t_max) / 2.0) / STEP_MS) * STEP_MS
+state = {'mode': 'horizon', 'offset': 0.0, 'time': init_time}
+init_cls, init_title = get_cluster_slice('horizon', 0.0)
+
+im = ax.imshow(
+    init_cls.T,
+    origin='lower',
+    aspect='auto',
+    extent=extent,
+    cmap=disc_cmap,
+    norm=disc_norm,
+    interpolation='nearest'
+)
+
+# ---------- ИЗОЛИНИИ КРОВЛИ И ПОДОШВЫ (СТРУКТУРНАЯ СЕТКА) ----------
+cs_top = ax.contour(
+    XL_grid, IL_grid, top_surf.T,
+    levels=10, colors='black', linewidths=0.75, alpha=0.55
+)
+ax.clabel(cs_top, inline=True, fontsize=7.5, fmt='%.0f мс')
+
+cs_bot = ax.contour(
+    XL_grid, IL_grid, bot_surf.T,
+    levels=10, colors='white', linestyles='--', linewidths=0.85, alpha=0.7
+)
+
+ax.set(title=init_title, xlabel='Кросслайн', ylabel='Инлайн')
+ax.grid(True, which='both', color='gray', alpha=0.35, linestyle=':', linewidth=0.7)
+ax.minorticks_on()
+
+patches = [
+    mpatches.Patch(color=cluster_colors[ci], label=class_names[ci])
+    for ci in range(n_classes)
+]
+patches.extend([
+    Line2D([0], [0], color='black', lw=0.9, alpha=0.7, label='Изохроны кровли (мс)'),
+    Line2D([0], [0], color='gray', lw=1.0, ls='--', label='Изохроны подошвы (мс)')
+])
+ax.legend(
+    handles=patches,
+    loc='upper left',
+    bbox_to_anchor=(1.03, 1.0),
+    fontsize=8.5,
+    frameon=True,
+)
+
+ax_radio = plt.axes([0.10, 0.04, 0.21, 0.11], facecolor='#F5F5F5')
+radio = RadioButtons(ax_radio, ('Вдоль кровли', 'По времени'))
+
+ax_slider = plt.axes([0.45, 0.075, 0.34, 0.04])
+slider = Slider(
+    ax_slider, 'Сдвиг (мс)', -8.0, max(8.0, max_thick), valinit=0.0, valstep=STEP_MS
+)
+slider.label.set_position((-0.02, 0.5))
+
+def redraw():
+    val = state['offset'] if state['mode'] == 'horizon' else state['time']
+    s_cls, title = get_cluster_slice(state['mode'], val)
+    im.set_data(s_cls.T)
+    ax.set_title(title)
+    fig.canvas.draw_idle()
+
+def on_slider_change(val):
+    snapped_val = round(val / STEP_MS) * STEP_MS
+    if state['mode'] == 'horizon':
+        state['offset'] = snapped_val
+    else:
+        state['time'] = snapped_val
+
+    if abs(slider.val - snapped_val) > 1e-6:
+        slider.eventson = False
+        slider.set_val(snapped_val)
+        slider.eventson = True
+
+    redraw()
+
+def on_mode_change(label):
+    is_hor = (label == 'Вдоль кровли')
+    state['mode'] = 'horizon' if is_hor else 'time'
+    slider.valstep = STEP_MS
+
+    slider.eventson = False
+    if is_hor:
+        slider.label.set_text('Сдвиг (мс)')
+        slider.valmin, slider.valmax = -8.0, max(8.0, max_thick)
+        slider.ax.set_xlim(slider.valmin, slider.valmax)
+        slider.set_val(state['offset'])
+    else:
+        slider.label.set_text('Время (мс)')
+        slider.valmin, slider.valmax = t_min, t_max
+        slider.ax.set_xlim(slider.valmin, slider.valmax)
+        slider.set_val(state['time'])
+    slider.eventson = True
+
+    redraw()
+
+slider.on_changed(on_slider_change)
+radio.on_clicked(on_mode_change)
+plt.show()
+print("✅ 2D карта классов со структурными изолиниями и диапазоном времени построена")
+
+
+
+
+# ---
+# # Рекомендации по загрузке в Petrel:
+
+# ## Загрузка результатов в Petrel
+# 
+# Загружайте полученные файлы как обычный 3D-сейсмический куб (**SEG-Y 3D**):
+# 
+# - `{method}_cube_trimmed.sgy` — куб отклика: максимальная корреляция с эталоном (для кластеризации) или вероятность целевого класса (для классификации), например `kmeans_cube_trimmed.sgy`.
+# - `class_cube_{method}_trimmed.sgy` — дискретный куб номеров кластеров / фаций.
+# 
+# **Важно:** обрезанные кубы имеют сдвинутое время начала (например, `554 мс` вместо `0 мс`). Благодаря записанному в заголовки трасс параметру `DelayRecordingTime` и координатам `CDP_X / CDP_Y`, Petrel автоматически разместит их на нужной глубине/времени и совместит с исходным кубом.
+# 
+# ### Пошаговая загрузка и визуализация
+# 
+# 1. **Импорт кубов в Petrel (`Import on Selection` → `SEG-Y seismic data`):**
+#    - Исходный амплитудный куб (если ещё не загружен).
+#    - `{method}_cube_trimmed.sgy` — куб корреляций / вероятностей.
+#    - `class_cube_{method}_trimmed.sgy` — куб кластеров (для дискретного анализа фаций).
+# 
+# 2. **Проверка привязки при импорте:**
+#    - Убедитесь, что Petrel автоматически считал `Inline / Crossline`, `CDP X / Y`, шаг дискретизации (`Sample Interval`) и время начала записи (`DelayRecordingTime` из заголовка трассы).
+#    - Если куб сдвинут по времени, проверьте в его свойствах: `Settings → Geometry → Start time (ms)` — значение должно совпадать с временем начала, выведенным при экспорте в Python.
+# 
+# ### Способы анализа в Petrel
+# 
+# **Вариант А — Совмещение с амплитудами (Volume Blending):**
+# - Откройте произвольный разрез (`Inline` или `Crossline`) с исходным амплитудным кубом в серых тонах.
+# - Наложите сверху `{method}_cube_trimmed.sgy` в режиме **Volume Blending**.
+# - Настройте прозрачность (`Opacity`): сделайте прозрачными фоновые значения (`< 0.5–0.6`) и непрозрачными высокие значения (`> 0.7`) в контрастной палитре (например, красно-жёлтой).
+# - *Результат:* на фоне исходной сейсмики будут чётко подсвечены зоны максимального сходства с эталонными сценариями.
+# 
+# **Вариант Б — Выделение 3D-геотела (Geobody Extraction):**
+# - Перейдите в `Geophysics → Volume Attributes → Extract Geobody`.
+# - Выберите `{method}_cube_trimmed.sgy` и задайте порог отсечения (например, `> 0.7`).
+# - *Результат:* получите замкнутое 3D-тело перспективного коллектора для оценки его объёма и геометрии в 3D-окне.
+# 
+# **Вариант В — Работа с дискретным кубом кластеров:**
+# - Загрузите `class_cube_{method}_trimmed.sgy` с дискретной цветовой шкалой (`Discrete color table`), чтобы выделить границы конкретных сейсмофаций по всему целевому интервалу.
+# 
+
+# ---
+# # Контакты для связи: 
+# ### *Ким Матвей Сергеевич*, *ИВМиМГ СО РАН*
+# #### matvey3693@yandex.ru, matvey3693@gmail.com

@@ -1,0 +1,36 @@
+[project]
+name = "seismic-cluster-lab"
+version = "1.0.0"
+requires-python = ">=3.12"
+authors = [
+    { name = "Matt Kim", email = "matvey3693@gmail.com" }
+]
+dependencies = [
+    "flet",
+    "numpy; sys_platform != 'emscripten'",
+    "pandas; sys_platform != 'emscripten'",
+    "scipy; sys_platform != 'emscripten'",
+    "scikit-learn; sys_platform != 'emscripten'",
+    "segyio; sys_platform != 'emscripten'",
+    "matplotlib; sys_platform != 'emscripten'",
+]
+description = "Desktop workspace for loading seismic cubes, configuring clustering, and reviewing results."
+
+[dependency-groups]
+dev = [
+    "flet-cli",
+    "flet-desktop",
+    "flet-web"
+]
+
+[tool.flet.metadata]
+title = "Seismic Cluster Lab"
+
+[tool.flet]
+org = "dev.flet"
+company = "Matt Kim"
+copyright = "Copyright (C) 2026 by Matt Kim"
+product = "Seismic Cluster Lab"
+
+[tool.flet.app]
+path = "src"
