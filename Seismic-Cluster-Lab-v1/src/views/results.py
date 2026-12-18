@@ -1,5 +1,6 @@
 import theme
 from components.screen import Screen
+from components.plot_image import plot_image
 from state import StateContext
 
 import flet as ft
@@ -38,11 +39,11 @@ def ResultsScreen():
     if ready:
         controls.extend([
             ft.Text("Распределения отклика и корреляций", theme_style=theme.Text.TITLE),
-            ft.Image(src=state.distribution_preview, width=980, height=390, fit=ft.BoxFit.CONTAIN,
-                     semantics_label="Гистограммы отклика и корреляций"),
+            plot_image(state.distribution_preview, width=980, height=390,
+                       semantics_label="Гистограммы отклика и корреляций"),
             ft.Text("Волновые формы сейсмических фаций", theme_style=theme.Text.TITLE),
-            ft.Image(src=state.facies_preview, width=760, height=620, fit=ft.BoxFit.CONTAIN,
-                     semantics_label="Средние волновые формы классов"),
+            plot_image(state.facies_preview, width=760, height=620,
+                       semantics_label="Средние волновые формы классов"),
             ft.Text("Интерактивный срез отклика", theme_style=theme.Text.TITLE),
             ft.Row(wrap=True, spacing=theme.Space.M, controls=[
                 ft.Dropdown(
@@ -65,14 +66,14 @@ def ResultsScreen():
                 ),
                 ft.Text(f"{state.map_slice_value:.1f} мс"),
             ]),
-            ft.Image(src=state.map_preview, width=980, height=700, fit=ft.BoxFit.CONTAIN,
-                     semantics_label="Карта отклика с изохронами кровли и подошвы"),
+            plot_image(state.map_preview, width=980, height=700,
+                       semantics_label="Карта отклика с изохронами кровли и подошвы"),
             ft.Text("3D куб непрерывного отклика", theme_style=theme.Text.TITLE),
-            ft.Image(src=state.cube_preview, width=980, height=700, fit=ft.BoxFit.CONTAIN,
-                     semantics_label="3D куб корреляционного отклика"),
+            plot_image(state.cube_preview, width=980, height=700,
+                       semantics_label="3D куб корреляционного отклика"),
             ft.Text("3D куб классов", theme_style=theme.Text.TITLE),
-            ft.Image(src=state.class_preview, width=980, height=700, fit=ft.BoxFit.CONTAIN,
-                     semantics_label="3D куб кластерных классов"),
+            plot_image(state.class_preview, width=980, height=700,
+                       semantics_label="3D куб кластерных классов"),
             ft.Container(padding=theme.Space.L, border=ft.Border.all(1, ft.Colors.OUTLINE),
                 border_radius=theme.Radius.M, bgcolor=ft.Colors.SURFACE,
                 content=ft.Column(spacing=theme.Space.S,

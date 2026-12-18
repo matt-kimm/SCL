@@ -75,24 +75,82 @@ def parse_selection(text: str, ordered_count: int) -> list[int]:
 
 
 def create_etalon_preview(etalon_data: dict) -> bytes:
-    """Render the hierarchical dendrogram and waveform heatmap to PNG bytes."""
+    """Render the hierarchical dendrogram for the selected interval."""
     from io import BytesIO
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from scipy.cluster.hierarchy import dendrogram
 
-    order = etalon_data["order"]
-    waves = etalon_data.get("all_waves", etalon_data["waves"])
-    figure, (tree_axis, wave_axis) = plt.subplots(
-        2, 1, figsize=(11, 7), gridspec_kw={"height_ratios": [1, 2]}, constrained_layout=True
-    )
+    figure, tree_axis = plt.subplots(figsize=(11, 5), constrained_layout=True)
     dendrogram(etalon_data["linkage"], no_labels=True, color_threshold=None, ax=tree_axis)
     tree_axis.set(title="Иерархическая кластеризация эталонных трасс", ylabel="1 − корреляция")
-    wave_axis.imshow(waves[order], aspect="auto", interpolation="nearest", cmap="RdBu_r", vmin=-3, vmax=3)
-    wave_axis.set(title="Волновые формы в порядке дендрограммы", xlabel="Отсчёт окна", ylabel="Номер эталона")
     buffer = BytesIO()
     figure.savefig(buffer, format="png", dpi=130)
+    plt.close(figure)
+    return buffer.getvalue()
+
+
+def create_etalon_waveform_preview(etalon_data: dict) -> bytes:
+    """Render the notebook's shared-scale waveform grid in dendrogram order."""
+    from io import BytesIO
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    order = etalon_data["order"]
+    waves = etalon_data.get("all_waves", etalon_data["waves"])
+    time_ms = etalon_data["time_ms"]
+    count = len(order)
+    columns = 8 if count > 50 else 5
+    rows = int(np.ceil(count / columns))
+    figure, axes = plt.subplots(rows, columns, figsize=(columns * 2, rows * 2.2), squeeze=False)
+    flat_axes = axes.ravel()
+    for sorted_index, source_index in enumerate(order):
+        axis = flat_axes[sorted_index]
+        wave = waves[source_index]
+        axis.axvline(0, color="gray", linestyle="--", linewidth=0.6, alpha=0.7)
+        axis.plot(wave, time_ms, color="black", linewidth=0.9)
+        axis.fill_betweenx(time_ms, 0, wave, where=wave >= 0,
+                           color="royalblue", alpha=0.35, interpolate=True)
+        axis.fill_betweenx(time_ms, 0, wave, where=wave < 0,
+                           color="crimson", alpha=0.25, interpolate=True)
+        axis.set_xlim(-3, 3)
+        axis.invert_yaxis()
+        axis.set_title(f"№{sorted_index + 1} (исх. {source_index + 1})", fontsize=8)
+        axis.set_xticks([])
+        axis.set_yticks([])
+    for axis in flat_axes[count:]:
+        axis.axis("off")
+    figure.suptitle("Эталонные трассы, отсортированные по сходству", fontsize=13)
+    figure.tight_layout()
+    buffer = BytesIO()
+    figure.savefig(buffer, format="png", dpi=110)
+    plt.close(figure)
+    return buffer.getvalue()
+
+
+def create_interval_preview(trace_paths: list[str], start_ms: float, end_ms: float) -> bytes:
+    """Plot all generated synthetic traces and highlight the selected window interval."""
+    from io import BytesIO
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure, axis = plt.subplots(figsize=(10, 7), constrained_layout=True)
+    for index, path in enumerate(trace_paths):
+        values = np.loadtxt(path, comments="#", ndmin=2)
+        axis.plot(values[:, 1], values[:, 0], linewidth=1, alpha=0.65,
+                  label=f"Трасса {index + 1}")
+    axis.axhspan(start_ms, end_ms, color="gold", alpha=0.16, label="Интервал окна")
+    axis.invert_yaxis()
+    axis.set(title="Синтетические трассы и выбранный временной интервал",
+             xlabel="Амплитуда", ylabel="Время, мс")
+    axis.grid(True, alpha=0.3, linestyle="--")
+    if len(trace_paths) <= 15:
+        axis.legend(loc="best", fontsize=8)
+    buffer = BytesIO()
+    figure.savefig(buffer, format="png", dpi=120)
     plt.close(figure)
     return buffer.getvalue()
 

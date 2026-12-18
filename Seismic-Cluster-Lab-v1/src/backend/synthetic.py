@@ -118,9 +118,92 @@ def generate_synthetics(data: ProjectData, params: dict, output_dir: str) -> dic
             shift_ms = float(lags[peak] * dt)
             polarity = 1 if corr[peak] >= 0 else -1
     paths = []
+    trace_times = {}
     for name, times, amp in traces:
         destination = out / f"{Path(name).stem}.txt"
-        np.savetxt(destination, np.column_stack((times + shift_ms, amp * scale * polarity)),
+        shifted_times = times + shift_ms
+        shifted_amplitudes = amp * scale * polarity
+        np.savetxt(destination, np.column_stack((shifted_times, shifted_amplitudes)),
                    fmt="%.6f", header="Time(ms) Amplitude", comments="# ")
         paths.append(str(destination))
-    return {"files": paths, "count": len(paths), "scale": scale, "shift_ms": shift_ms, "polarity": polarity, "output_dir": str(out)}
+        trace_times[name] = (shifted_times, shifted_amplitudes)
+    return {"files": paths, "traces": trace_times, "count": len(paths), "scale": scale,
+            "shift_ms": shift_ms, "polarity": polarity, "output_dir": str(out)}
+
+
+def create_synthetic_previews(data: ProjectData, params: dict, result: dict) -> dict[str, bytes]:
+    """Render the notebook's five-track synthetic-seismogram panel for every well."""
+    from io import BytesIO
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    previews = {}
+    for name, depth, ai in data.wells:
+        depth = np.asarray(depth, dtype=float)
+        ai = np.asarray(ai, dtype=float)
+        if data.incl_md is not None and data.incl_tvd is not None:
+            depth = np.interp(depth, data.incl_md, data.incl_tvd)
+            owt_depth = np.interp(data.md_owt, data.incl_md, data.incl_tvd)
+            depth_label = "TVD"
+        else:
+            owt_depth = data.md_owt
+            depth_label = "MD"
+
+        depth_mid = (depth[1:] + depth[:-1]) / 2.0
+        reflection = np.diff(ai) / np.maximum(ai[1:] + ai[:-1], 1e-12)
+        reflection_time_ms = 2.0 * np.interp(depth_mid, owt_depth, data.owt_ms)
+        synthetic_time_ms, synthetic_amp = result["traces"][name]
+        _, _, wavelet_time, wavelet_amp = _make_trace(
+            depth, ai, owt_depth, data.owt_ms, float(params["dt_ms"]),
+            data.wavelet_time_ms, data.wavelet_amp, params,
+        )
+        synthetic_depth = np.interp(
+            synthetic_time_ms,
+            reflection_time_ms,
+            depth_mid,
+            left=depth_mid[0],
+            right=depth_mid[-1],
+        )
+
+        figure = plt.figure(figsize=(15, 11), constrained_layout=True)
+        grid = figure.add_gridspec(2, 4, height_ratios=[4, 1])
+        axis_ai = figure.add_subplot(grid[0, 0])
+        axis_reflection = figure.add_subplot(grid[0, 1], sharey=axis_ai)
+        axis_twt = figure.add_subplot(grid[0, 2], sharey=axis_ai)
+        axis_synthetic = figure.add_subplot(grid[0, 3], sharey=axis_ai)
+        axis_wavelet = figure.add_subplot(grid[1, :])
+
+        axis_ai.plot(ai, depth, color="blue", linewidth=1.5)
+        axis_ai.set(title="Акустический импеданс", xlabel="AI", ylabel=f"{depth_label}, м")
+        axis_reflection.plot(reflection, depth_mid, color="black", linewidth=1)
+        axis_reflection.axvline(0, color="gray", linestyle="--", alpha=0.7)
+        axis_reflection.set(title="Коэффициенты отражения", xlabel="R")
+        axis_twt.plot(reflection_time_ms, depth_mid, color="purple", linewidth=1.5)
+        axis_twt.set(title="Время пробега (TWT)", xlabel="TWT, мс")
+        axis_synthetic.plot(synthetic_amp, synthetic_depth, color="green", linewidth=1.2)
+        axis_synthetic.fill_betweenx(synthetic_depth, 0, synthetic_amp,
+                                     where=synthetic_amp >= 0, color="green", alpha=0.25)
+        axis_synthetic.fill_betweenx(synthetic_depth, 0, synthetic_amp,
+                                     where=synthetic_amp < 0, color="crimson", alpha=0.2)
+        axis_synthetic.axvline(0, color="gray", linestyle="--", alpha=0.7)
+        axis_synthetic.set(title="Синтетическая трасса", xlabel="Амплитуда")
+        axis_ai.invert_yaxis()
+        for axis in (axis_ai, axis_reflection, axis_twt, axis_synthetic):
+            axis.grid(True, alpha=0.3, linestyle="--")
+        for axis in (axis_reflection, axis_twt, axis_synthetic):
+            axis.tick_params(labelleft=False)
+        wavelet_time_ms = wavelet_time * 1000.0
+        axis_wavelet.plot(wavelet_time_ms, wavelet_amp, color="red", linewidth=1.5)
+        axis_wavelet.fill_between(wavelet_time_ms, 0, wavelet_amp, color="red", alpha=0.2)
+        axis_wavelet.axhline(0, color="gray", linestyle="--", alpha=0.7)
+        axis_wavelet.set(title="Загруженный wavelet" if data.wavelet_amp is not None else "Импульс Ормсби",
+                         xlabel="Время, мс", ylabel="Амплитуда")
+        axis_wavelet.grid(True, alpha=0.3, linestyle="--")
+        figure.suptitle(f"Синтетический планшет — {name} ({depth_label})", weight="bold")
+        buffer = BytesIO()
+        figure.savefig(buffer, format="png", dpi=110)
+        plt.close(figure)
+        previews[name] = buffer.getvalue()
+    return previews

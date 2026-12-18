@@ -2,6 +2,7 @@
 
 import theme
 from components.screen import Screen
+from components.plot_image import plot_image
 from components.settings_panels import (
     AnalyticsSettings, ClassificationSettings, ClusteringSettings,
     IntervalSettings, SynthesisSettings,
@@ -56,6 +57,20 @@ def SyntheticScreen():
                 disabled=state.pipeline_busy or not state.project_files or not state.project_files.ready,
                 on_click=on_run_synthetics),
             ft.Text(state.synthetic_summary, color=ft.Colors.ON_SURFACE_VARIANT, visible=bool(state.synthetic_summary)),
+            ft.Dropdown(
+                label="Скважина / синтетическая трасса",
+                value=state.selected_synthetic_name or None,
+                options=[ft.DropdownOption(key=name, text=name) for name in state.synthetic_previews],
+                on_select=lambda e: state.select_synthetic_preview(e.control.value),
+                visible=bool(state.synthetic_previews),
+            ),
+            plot_image(
+                state.synthetic_previews.get(state.selected_synthetic_name, b""),
+                width=1100,
+                height=760,
+                visible=bool(state.selected_synthetic_name),
+                semantics_label="Планшет синтетической трассы: AI, отражения, TWT, синтетика и wavelet",
+            ),
         ])
     return Screen("Синтетические трассы", body, tab="/synthetic")
 
@@ -78,6 +93,9 @@ def WindowsScreen():
                     controls=[ft.Text("Исходные трассы", theme_style=theme.Text.TITLE),
                         ft.Text(f"Синтетические файлы готовы: {state.synthetic_count}", color=ft.Colors.ON_SURFACE_VARIANT),
                         ft.Text("Подготовка рассчитывает общий интервал, дискретизирует одинаковые окна, нормирует амплитуду и огибающую.", color=ft.Colors.ON_SURFACE_VARIANT)])),
+            plot_image(state.interval_preview, width=900, height=650,
+                       visible=bool(state.interval_preview),
+                       semantics_label="Синтетические трассы и временной интервал отбора"),
             _status_panel(state),
             ft.FilledButton(content=ft.Text("Подготовить окна и иерархический порядок"), icon=ft.Icons.CROP_SQUARE,
                 disabled=state.pipeline_busy or state.synthetic_count < 2,
@@ -99,9 +117,12 @@ def EtalonsScreen():
     body = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=theme.Space.L,
         controls=[_stage_header("Этап 4 · Эталоны", "Иерархическая кластеризация эталонов",
             "Сравнение выполняется по корреляционной дистанции (1 − Pearson). Номера соответствуют порядку листьев дендрограммы в notebook."),
-            ft.Image(src=state.etalon_preview, width=760, height=440, fit=ft.BoxFit.CONTAIN,
-                     visible=bool(state.etalon_preview),
-                     semantics_label="Дендрограмма и волновые формы эталонных трасс"),
+            plot_image(state.etalon_preview, width=900, height=460,
+                       visible=bool(state.etalon_preview),
+                       semantics_label="Дендрограмма эталонных трасс"),
+            plot_image(state.etalon_waveform_preview, width=1100, height=760,
+                       visible=bool(state.etalon_waveform_preview),
+                       semantics_label="Волновые формы эталонов в порядке дендрограммы"),
             ft.Container(padding=theme.Space.L, border=ft.Border.all(1, ft.Colors.OUTLINE),
                 border_radius=theme.Radius.M, bgcolor=ft.Colors.SURFACE,
                 content=ft.Column(spacing=theme.Space.S,

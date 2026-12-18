@@ -37,9 +37,13 @@ class AppState:
         self.pipeline_message = ""
         self.synthetic_count = 0
         self.synthetic_summary = ""
+        self.synthetic_previews: dict[str, bytes] = {}
+        self.selected_synthetic_name = ""
+        self.interval_preview = b""
         self.etalon_count = 0
         self.etalon_interval = ""
         self.etalon_preview = b""
+        self.etalon_waveform_preview = b""
         self.analysis_summary = ""
         self.response_segy = ""
         self.trimmed_response_segy = ""
@@ -106,8 +110,12 @@ class AppState:
         self._project_data = self._synthetic_result = self._etalon_data = self._analysis_result = None
         self._loaded_depths = None
         self.synthetic_count, self.etalon_count = 0, 0
+        self.synthetic_previews = {}
+        self.selected_synthetic_name = ""
+        self.interval_preview = b""
         self.synthetic_summary = self.etalon_interval = self.analysis_summary = ""
         self.etalon_preview = b""
+        self.etalon_waveform_preview = b""
         self.response_segy = self.class_segy = ""
         self.trimmed_response_segy = ""
         self.map_preview = self.cube_preview = b""
@@ -127,8 +135,12 @@ class AppState:
         self._loaded_depths = None
         self.pipeline_message = ""
         self.synthetic_count = self.etalon_count = 0
+        self.synthetic_previews = {}
+        self.selected_synthetic_name = ""
+        self.interval_preview = b""
         self.synthetic_summary = self.etalon_interval = self.analysis_summary = ""
         self.etalon_preview = b""
+        self.etalon_waveform_preview = b""
         self.response_segy = self.class_segy = ""
         self.trimmed_response_segy = ""
         self.map_preview = self.cube_preview = b""
@@ -192,9 +204,13 @@ class AppState:
                   "apply_time_shift": self.apply_time_shift, "max_lag_ms": self._float("max_lag_ms")}
         try:
             from backend.synthetic import generate_synthetics
+            from backend.synthetic import create_synthetic_previews
 
             result = await asyncio.to_thread(generate_synthetics, self._project_data, params, str(Path(self.project_dir) / "results"))
+            previews = await asyncio.to_thread(create_synthetic_previews, self._project_data, params, result)
             self._synthetic_result = result
+            self.synthetic_previews = previews
+            self.selected_synthetic_name = next(iter(previews), "")
             self.synthetic_count = result["count"]
             self.synthetic_summary = (f"{result['count']} трасс сохранено; общий сдвиг {result['shift_ms']:.2f} мс, "
                                       f"полярность {result['polarity']}, масштаб ×{result['scale']:.3g}. "
@@ -219,11 +235,20 @@ class AppState:
                   "interval_end": self._float("interval_end") if self.interval_end.strip() else 0}
         thickness = self._project_data.bottom_ms - self._project_data.top_ms
         try:
-            from backend.etalons import build_etalon_set, create_etalon_preview
+            from backend.etalons import (
+                build_etalon_set,
+                create_etalon_preview,
+                create_etalon_waveform_preview,
+                create_interval_preview,
+            )
 
             result = await asyncio.to_thread(build_etalon_set, self._synthetic_result["files"], params, thickness)
             self._etalon_data = result
             self.etalon_preview = await asyncio.to_thread(create_etalon_preview, result)
+            self.etalon_waveform_preview = await asyncio.to_thread(create_etalon_waveform_preview, result)
+            self.interval_preview = await asyncio.to_thread(
+                create_interval_preview, result["paths"], result["start_ms"], result["end_ms"]
+            )
             self.etalon_count = len(result["order"])
             self.etalon_interval = f"{result['start_ms']:.1f}–{result['end_ms']:.1f} мс · {result['window_len']} отсчётов"
             self.pipeline_message = "Эталоны подготовлены в порядке иерархического сходства. Укажите номера/диапазоны для отбора."
@@ -246,6 +271,11 @@ class AppState:
             self.pipeline_message = f"Отобрано эталонов: {self.etalon_count}. Можно запускать анализ куба."
         except Exception as exc:
             self.pipeline_error = str(exc)
+
+    def select_synthetic_preview(self, name: str):
+        if name not in self.synthetic_previews:
+            raise ValueError(f"Неизвестная синтетическая трасса: {name}")
+        self.selected_synthetic_name = name
 
     def _analysis_settings(self):
         return {"analysis_type": self.analysis_type, "cluster_method": self.cluster_method,

@@ -1,3 +1,4 @@
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image
 
 from backend.cube_analysis import analyze_cube
 from backend.project_io import _read_surface
@@ -72,6 +74,10 @@ class CubeAnalysisTests(unittest.TestCase):
             self.assertEqual(set(previews), {"distribution", "facies", "map", "cube", "classes"})
             for image in previews.values():
                 self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
+            for key in ("cube", "classes"):
+                pixels = np.asarray(Image.open(BytesIO(previews[key])).convert("RGB"))
+                chromatic_pixels = np.max(pixels, axis=2) - np.min(pixels, axis=2) > 30
+                self.assertGreater(int(chromatic_pixels.sum()), 100, f"{key} preview has no colored data")
             for mode, value in (("horizon", 12.0), ("time", 160.0)):
                 image = create_map_preview(result, self.data, mode, value)
                 self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
